@@ -2,7 +2,7 @@
     <queries>
         <package android:name="xxx.pornhub.fuck" />
     </queries>
-    <application android:label="JavDB 115 封面联动" android:allowBackup="false">
+    <application android:label="JavDB115" android:allowBackup="false">
         <activity android:name=".DiagnosticsActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
