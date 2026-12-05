@@ -126,7 +126,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     private record Card(String code, Rect bounds) {}
     private record Cached(MagnetLookup.Evidence evidence, long expires, int failures, String status) {}
     private static final Map<String, Cached> cache = new LinkedHashMap<>(64, .75f, true);
-    private static final ScheduledExecutorService LOOKUP = Executors.newScheduledThreadPool(2);
+    private static final ScheduledExecutorService LOOKUP = Executors.newSingleThreadScheduledExecutor();
     private static final ScheduledExecutorService STORE = Executors.newSingleThreadScheduledExecutor();
     private static long nextLookupAt;
     private static final Set<String> inFlight = new HashSet<>();
@@ -321,7 +321,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
             String coverage = "visible=" + codes.size() + " positive=" + confirmed + " negative=" + negative
                     + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size()
-                    + " saved=" + saved;
+                    + " saved=" + saved + " paused=" + (MagnetLookup.pauseReason() != null);
             if (!coverage.equals(lastCoverage)) {
                 lastCoverage = coverage;
                 BridgeDiagnostics.log("catalogue_coverage " + coverage);
@@ -380,7 +380,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         private void lookupNext(long now) {
-            if (!LtxCache.isReady() || inFlight.size() >= 2 || now < nextLookupAt) return;
+            if (!LtxCache.isReady() || MagnetLookup.pauseReason() != null || !inFlight.isEmpty() || now < nextLookupAt) return;
             for (Card card : cards) {
                 Cached existing = cache.get(card.code);
                 if (inFlight.contains(card.code) || (existing != null && now < existing.expires)

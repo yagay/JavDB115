@@ -22,7 +22,17 @@ final class MagnetLookup {
 
     record Evidence(boolean ltx, Set<String> hashes) {}
 
+    private static volatile String pauseReason;
     private MagnetLookup() {}
+
+    static String pauseReason() { return pauseReason; }
+
+    private static synchronized void pause(String reason) {
+        if (pauseReason == null) {
+            pauseReason = reason;
+            BridgeDiagnostics.log("catalogue_paused reason=" + reason);
+        }
+    }
 
     static final class IncompleteLookup extends IOException {
         final String reason;
@@ -68,6 +78,8 @@ final class MagnetLookup {
     }
 
     private static Document fetch(String path) throws IOException {
+        String paused = pauseReason;
+        if (paused != null) throw new IncompleteLookup(paused);
         long started = android.os.SystemClock.elapsedRealtime();
         String stage = path.startsWith("/search?") ? "search" : "detail";
         org.jsoup.Connection.Response response = Jsoup.connect(SITE + path)
@@ -80,6 +92,12 @@ final class MagnetLookup {
                 : mime.toLowerCase(Locale.ROOT).contains("json") ? "json" : "other";
         RuntimeProbe.http(stage, status, category, response.bodyAsBytes().length,
                 android.os.SystemClock.elapsedRealtime() - started, response.hasHeader("Location"));
+        if (status >= 300 && status < 400) {
+            RuntimeProbe.redirect(stage, response.header("Location"));
+            pause("server_redirect");
+        } else if (status == 401 || status == 403 || status == 429) {
+            pause("server_http_" + status);
+        }
         if (status < 200 || status >= 300)
             throw new org.jsoup.HttpStatusException("Unexpected HTTP status", status, SITE);
         if (!"html".equals(category) && !"unknown".equals(category))

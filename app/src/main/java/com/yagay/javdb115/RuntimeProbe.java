@@ -150,6 +150,29 @@ final class RuntimeProbe {
                 + " mime=" + mime + " bytes=" + bytes + " ms=" + ms + " redirect=" + redirect);
     }
 
+    // Classify redirects without logging a hostname, path, query string or credentials.
+    static void redirect(String stage, String location) {
+        if (!enabled) return;
+        String kind = "missing";
+        String origin = "unknown";
+        if (location != null && !location.isBlank()) {
+            try {
+                java.net.URI target = java.net.URI.create("https://javdb.com/").resolve(location);
+                String scheme = target.getScheme();
+                String host = target.getHost();
+                origin = "https".equalsIgnoreCase(scheme) && "javdb.com".equalsIgnoreCase(host)
+                        ? "same_origin" : "other_origin";
+                String path = target.getPath();
+                path = path == null ? "" : path.toLowerCase(java.util.Locale.ROOT);
+                if (path.matches(".*(?:login|sign[-_]?in|sign[-_]?up|session|auth).*")) kind = "account";
+                else if (path.matches(".*(?:challenge|captcha|verify|verification|security).*")) kind = "verification";
+                else if (path.matches(".*(?:limit|blocked|denied|forbidden|error).*")) kind = "restriction";
+                else kind = "other";
+            } catch (IllegalArgumentException error) { kind = "invalid"; }
+        }
+        BridgeDiagnostics.log("probe_redirect stage=" + stage + " origin=" + origin + " kind=" + kind);
+    }
+
     static void document(String stage, Document doc) {
         if (!enabled) return;
         // Fixed structural selectors only; never export page text, HTML, titles, URLs or form values.
