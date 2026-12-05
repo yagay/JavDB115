@@ -73,7 +73,9 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Application application = (Application) param.thisObject;
                 BridgeDiagnostics.attach(application);
-                BridgeDiagnostics.log("module_loaded sdk=" + android.os.Build.VERSION.SDK_INT);
+                String startup = "module_loaded sdk=" + android.os.Build.VERSION.SDK_INT;
+                XposedBridge.log("JavDB115: " + startup);
+                BridgeDiagnostics.log(startup);
                 try {
                     long version = application.getPackageManager().getPackageInfo(TARGET, 0).getLongVersionCode();
                     BridgeDiagnostics.log("target_app version_code=" + version);

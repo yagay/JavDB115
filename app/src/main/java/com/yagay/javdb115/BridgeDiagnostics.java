@@ -1,6 +1,6 @@
 package com.yagay.javdb115;
 
-import android.content.Context;
+import android.app.Application;
 import android.os.Bundle;
 import de.robv.android.xposed.XposedBridge;
 import java.util.ArrayDeque;
@@ -12,13 +12,14 @@ import java.util.concurrent.TimeUnit;
 final class BridgeDiagnostics {
     private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor();
     private static final ArrayDeque<String> PENDING = new ArrayDeque<>();
-    private static Context app;
+    private static Application app;
     private static boolean scheduled;
 
     private BridgeDiagnostics() {}
 
-    static synchronized void attach(Context context) {
-        app = context.getApplicationContext();
+    static synchronized void attach(Application application) {
+        // The framework registers its application context after Application.attach returns.
+        app = application;
         schedule();
     }
 
@@ -35,7 +36,7 @@ final class BridgeDiagnostics {
     }
 
     private static void flush() {
-        Context context;
+        Application context;
         ArrayList<String> events = new ArrayList<>();
         synchronized (BridgeDiagnostics.class) {
             context = app;
