@@ -44,7 +44,6 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     private static final Uri INDEX = Uri.parse("content://com.yagay.y115.magnetindex/snapshot");
     private static final Uri MATCH = INDEX.buildUpon().path("javdb-match").build();
     private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:[A-Z]{2,10}-[0-9]{2,8}|FC2[- ]?PPV[- ]?[0-9]{5,9})(?![A-Z0-9])");
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Screen active;
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
@@ -126,11 +125,13 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     private static boolean lookupRunning;
 
     private static final class Screen {
+        // Screen is created from the activity lifecycle, after the main Looper exists.
+        final Handler main = new Handler(Looper.getMainLooper());
         final Activity activity;
         final Class<?> flutterClass;
         final BadgeLayer layer;
         final Runnable refresh = this::refreshSafely;
-        final ContentObserver observer = new ContentObserver(MAIN) {
+        final ContentObserver observer = new ContentObserver(main) {
             @Override public void onChange(boolean selfChange) {
                 owned = Set.of();
                 generation++;
@@ -181,15 +182,15 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         void close() {
             BridgeDiagnostics.log("screen_paused");
             closed = true;
-            MAIN.removeCallbacks(refresh);
+            main.removeCallbacks(refresh);
             if (registered) activity.getContentResolver().unregisterContentObserver(observer);
             if (layer.getParent() instanceof ViewGroup group) group.removeView(layer);
         }
 
         void schedule(long delay) {
             if (closed) return;
-            MAIN.removeCallbacks(refresh);
-            MAIN.postDelayed(refresh, delay);
+            main.removeCallbacks(refresh);
+            main.postDelayed(refresh, delay);
         }
 
         void onTouch(MotionEvent event) {
@@ -356,7 +357,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                                 + " ms=" + (SystemClock.elapsedRealtime() - started));
                     }
                     MagnetLookup.Evidence evidence = result;
-                    MAIN.post(() -> {
+                    main.post(() -> {
                         long ttl = evidence == null ? 120000
                                 : evidence.hashes().isEmpty() ? 600000 : 3600000;
                         cache.put(card.code, new Cached(evidence, SystemClock.elapsedRealtime() + ttl));
@@ -411,7 +412,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 }
                 BridgeDiagnostics.log("y115_match_finished matched=" + result.size() + " null_cursors=" + nullCursors
                         + " ms=" + (SystemClock.elapsedRealtime() - started));
-                MAIN.post(() -> {
+                main.post(() -> {
                     matching = false;
                     matchTime = revision == generation ? SystemClock.elapsedRealtime() : 0;
                     if (!closed && revision == generation) owned = result;
