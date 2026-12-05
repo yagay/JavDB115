@@ -50,6 +50,7 @@ final class BridgeDiagnostics {
             if (result == null) throw new IllegalStateException("Diagnostics provider unavailable");
         } catch (RuntimeException error) {
             XposedBridge.log("JavDB115: diagnostic export unavailable: " + error.getClass().getSimpleName());
+            XposedBridge.log(error);
             for (String event : events) XposedBridge.log("JavDB115: " + event);
         } finally {
             synchronized (BridgeDiagnostics.class) {

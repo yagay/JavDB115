@@ -49,8 +49,18 @@ public final class BridgeModule implements IXposedHookLoadPackage {
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
         if (!TARGET.equals(load.packageName) || !TARGET.equals(load.processName)) return;
-        Class<?> flutterView = XposedHelpers.findClassIfExists(FLUTTER_VIEW, load.classLoader);
-        Class<?> bridge = XposedHelpers.findClassIfExists("io.flutter.view.AccessibilityBridge", load.classLoader);
+        XposedBridge.log("JavDB115: hook_entry sdk=" + android.os.Build.VERSION.SDK_INT);
+        try {
+            installHooks(load.classLoader);
+        } catch (RuntimeException | LinkageError error) {
+            XposedBridge.log("JavDB115: hook_install_failed type=" + error.getClass().getName());
+            XposedBridge.log(error);
+        }
+    }
+
+    private void installHooks(ClassLoader loader) {
+        Class<?> flutterView = XposedHelpers.findClassIfExists(FLUTTER_VIEW, loader);
+        Class<?> bridge = XposedHelpers.findClassIfExists("io.flutter.view.AccessibilityBridge", loader);
         if (flutterView == null || bridge == null) {
             XposedBridge.log("JavDB115: Flutter embedding classes unavailable");
             return;
@@ -63,12 +73,14 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 if (screen != null && param.thisObject == screen.activity) screen.onTouch(event);
             }
         });
+        XposedBridge.log("JavDB115: hook_touch_registered");
         XposedBridge.hookAllMethods(bridge, "updateSemantics", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Screen screen = active;
                 if (screen != null && screen.provider == param.thisObject) screen.onSemantics();
             }
         });
+        XposedBridge.log("JavDB115: hook_semantics_registered");
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Application application = (Application) param.thisObject;
@@ -102,6 +114,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 });
             }
         });
+        XposedBridge.log("JavDB115: hook_attach_registered");
     }
 
     private record Card(String code, Rect bounds) {}
