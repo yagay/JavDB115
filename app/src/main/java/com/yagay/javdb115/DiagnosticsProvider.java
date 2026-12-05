@@ -35,6 +35,11 @@ public final class DiagnosticsProvider extends ContentProvider {
         if (!TARGET.equals(getCallingPackage()) ||
                 !packages.hasSigningCertificate(Binder.getCallingUid(), CERTIFICATE, PackageManager.CERT_INPUT_SHA256))
             throw new SecurityException("Unauthorized caller");
+        if ("probe_config".equals(method)) {
+            Bundle result = new Bundle();
+            result.putBoolean("enabled", DiagnosticsStore.enabled(context) && DiagnosticsStore.deepEnabled(context));
+            return result;
+        }
         if ("match".equals(method)) {
             ArrayList<String> hashes = extras == null ? null : extras.getStringArrayList("hashes");
             if (hashes == null || hashes.size() > 256 || hashes.stream().anyMatch(

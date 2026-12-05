@@ -72,7 +72,10 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         XposedBridge.hookAllMethods(bridge, "updateSemantics", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Screen screen = active;
-                if (screen != null && screen.provider == param.thisObject) screen.onSemantics();
+                if (screen != null && screen.provider == param.thisObject) {
+                    RuntimeProbe.semantics(param.args);
+                    screen.onSemantics();
+                }
             }
         });
         XposedBridge.log("JavDB115: hook_semantics_registered");
@@ -80,6 +83,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Application application = (Application) param.thisObject;
                 BridgeDiagnostics.attach(application);
+                RuntimeProbe.start(application, loader);
                 Handler ui = new Handler(Looper.getMainLooper());
                 LtxCache.initialize(application, () -> ui.post(() -> {
                     if (active != null) {
@@ -284,6 +288,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                     unambiguous.add(new Card(entry.getValue().iterator().next(), entry.getKey()));
                 if (unambiguous.size() == 24) break;
             }
+            RuntimeProbe.scan(visited.size(), found.size(), grouped.size(), unambiguous.size());
             cards = unambiguous;
             screenChanging = false;
             layer.invalidate();

@@ -68,7 +68,25 @@ final class MagnetLookup {
     }
 
     private static Document fetch(String path) throws IOException {
-        return Jsoup.connect(SITE + path).followRedirects(false).timeout(7000).maxBodySize(1024 * 1024).get();
+        long started = android.os.SystemClock.elapsedRealtime();
+        String stage = path.startsWith("/search?") ? "search" : "detail";
+        org.jsoup.Connection.Response response = Jsoup.connect(SITE + path)
+                .followRedirects(false).timeout(7000).maxBodySize(1024 * 1024)
+                .ignoreHttpErrors(true).ignoreContentType(true).execute();
+        int status = response.statusCode();
+        String mime = response.contentType();
+        String category = mime == null ? "unknown"
+                : mime.toLowerCase(Locale.ROOT).contains("html") ? "html"
+                : mime.toLowerCase(Locale.ROOT).contains("json") ? "json" : "other";
+        RuntimeProbe.http(stage, status, category, response.bodyAsBytes().length,
+                android.os.SystemClock.elapsedRealtime() - started, response.hasHeader("Location"));
+        if (status < 200 || status >= 300)
+            throw new org.jsoup.HttpStatusException("Unexpected HTTP status", status, SITE);
+        if (!"html".equals(category) && !"unknown".equals(category))
+            throw new IncompleteLookup("unexpected_content_type");
+        Document doc = response.parse();
+        RuntimeProbe.document(stage, doc);
+        return doc;
     }
 
     static Evidence extract(Document detail) {

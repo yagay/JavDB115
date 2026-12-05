@@ -22,6 +22,14 @@ final class DiagnosticsStore {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", true);
     }
 
+    static boolean deepEnabled(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("deep_probe", true);
+    }
+
+    static synchronized void setDeepEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("deep_probe", enabled).apply();
+    }
+
     static synchronized void setEnabled(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply();
     }

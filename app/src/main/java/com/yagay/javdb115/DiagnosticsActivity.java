@@ -54,6 +54,14 @@ public final class DiagnosticsActivity extends Activity {
             status.setText(enabled ? "已开启日志记录" : "已暂停日志记录");
         });
         layout.addView(capture);
+        Switch deep = new Switch(this);
+        deep.setText("深度运行诊断（重启 JavDB 后生效）");
+        deep.setChecked(DiagnosticsStore.deepEnabled(this));
+        deep.setOnCheckedChangeListener((button, enabled) -> {
+            DiagnosticsStore.setDeepEnabled(this, enabled);
+            status.setText("请一键重启 JavDB 以应用诊断设置");
+        });
+        layout.addView(deep);
         restart = button(layout, "一键重启 JavDB", this::restartJavDb);
         button(layout, "刷新", this::refresh);
         button(layout, "读 LSPosed 日志", this::readLsposedLogs);
