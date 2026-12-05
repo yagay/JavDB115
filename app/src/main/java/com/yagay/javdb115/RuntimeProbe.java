@@ -33,6 +33,7 @@ final class RuntimeProbe {
                 BridgeDiagnostics.log("probe_config enabled=" + enabled);
                 if (!enabled) return;
                 inspectApk(app);
+                ModelBoundaryProbe.install(loader);
                 inspect(loader, "io.flutter.embedding.android.FlutterView", "flutter_view",
                         "getAccessibilityNodeProvider", "attachToFlutterEngine", "detachFromFlutterEngine");
                 inspect(loader, "io.flutter.view.AccessibilityBridge", "semantics",
@@ -71,6 +72,8 @@ final class RuntimeProbe {
                     if (name.startsWith("assets/flutter_assets/")) assets++;
                     flutter |= name.endsWith("/libflutter.so");
                     aot |= name.endsWith("/libapp.so");
+                    if (name.equals("lib/arm64-v8a/libapp.so") || name.equals("lib/armeabi-v7a/libapp.so"))
+                        inspectModelProfile(zip, name);
                 }
             } catch (java.io.IOException | RuntimeException error) {
                 BridgeDiagnostics.log("probe_apk_error type=" + safe(error.getClass().getSimpleName()));
@@ -78,6 +81,25 @@ final class RuntimeProbe {
         }
         BridgeDiagnostics.log("probe_apk dex=" + dex + " libs=" + libraries + " assets=" + assets
                 + " splits=" + splits + " flutter=" + flutter + " aot=" + aot);
+    }
+
+    // Fingerprint the exact supplied APK's AOT libraries, not guessed addresses.
+    private static void inspectModelProfile(ZipFile zip, String name) {
+        boolean arm64 = name.contains("arm64");
+        String expected = arm64
+                ? "dfe4022306d77c8f80eb4ca0d3e9f168032b320ec2d716382ceb68aa735ae457"
+                : "60c181e22c20b753a9364428770f15215289975b7f64e6206b3a643b72790f47";
+        try (var in = zip.getInputStream(zip.getEntry(name))) {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] block = new byte[32768];
+            int count;
+            while ((count = in.read(block)) != -1) digest.update(block, 0, count);
+            boolean match = expected.equals(java.util.HexFormat.of().formatHex(digest.digest()));
+            BridgeDiagnostics.log("model_profile abi=" + (arm64 ? "arm64" : "armv7")
+                    + " verified=" + match + " profile=" + (match ? "jdb_1.9.43.7" : "unknown"));
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException | RuntimeException error) {
+            BridgeDiagnostics.log("model_profile_error type=" + error.getClass().getSimpleName());
+        }
     }
 
     private static void inspect(ClassLoader loader, String name, String alias, String... methods) {

@@ -33,6 +33,11 @@ jobs:
           mkdir -p build/detail-check
           javac -d build/detail-check app/src/main/java/com/yagay/javdb115/DetailObservation.java verification/DetailObservationCheck.java
           java -cp build/detail-check com.yagay.javdb115.DetailObservationCheck
+      - name: Verify model boundary shape classifier
+        run: |
+          mkdir -p build/model-check
+          javac -d build/model-check app/src/main/java/com/yagay/javdb115/ModelShape.java verification/ModelShapeCheck.java
+          java -cp build/model-check com.yagay.javdb115.ModelShapeCheck
       - name: Assemble Debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Verify APK signature

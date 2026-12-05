@@ -317,6 +317,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
 
         private void observeDetail(Set<String> labels, long now) {
             DetailObservation.Result result = DetailObservation.inspect(new ArrayList<>(labels), !cards.isEmpty());
+            ModelBoundaryProbe.phase(!cards.isEmpty() ? "list" : result.headers() == 1 ? "detail" : "unknown", now);
             String summary = "state=" + result.state() + " labels=" + labels.size()
                     + " headers=" + result.headers() + " sections=" + result.sections()
                     + " rows=" + result.rows() + " ltx_rows=" + result.ltxRows()
