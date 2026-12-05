@@ -20,7 +20,7 @@ public final class DiagnosticsProvider extends ContentProvider {
     private static final byte[] CERTIFICATE = HexFormat.of().parseHex(
             "23952c015d33464d547d62e5297f6fae75385ea30f8950adce04899cb5e1252d");
     private static final Pattern EVENT = Pattern.compile(
-            "[a-z][a-z_]{1,47}(?: [a-z_]{1,24}=[A-Za-z0-9_.-]{1,48}){0,10}");
+            "[a-z][a-z0-9_]{1,47}(?: [a-z0-9_]{1,24}=[A-Za-z0-9_.-]{1,48}){0,10}");
 
     @Override public boolean onCreate() { return true; }
 
@@ -33,12 +33,16 @@ public final class DiagnosticsProvider extends ContentProvider {
             throw new SecurityException("Unauthorized caller");
         if (!"append".equals(method)) throw new UnsupportedOperationException();
         ArrayList<String> rows = extras == null ? null : extras.getStringArrayList("events");
-        if (rows == null || rows.size() > BATCH_SIZE ||
-                rows.stream().anyMatch(row -> row == null || row.length() > 420 || !EVENT.matcher(row).matches()))
-            throw new IllegalArgumentException("Invalid events");
+        if (rows == null || rows.size() > BATCH_SIZE)
+            throw new IllegalArgumentException("Invalid event batch");
+        var accepted = new ArrayList<String>(rows.size());
+        for (String row : rows) {
+            if (row != null && row.length() <= 420 && EVENT.matcher(row).matches()) accepted.add(row);
+        }
         Bundle result = new Bundle();
         try {
-            result.putBoolean("stored", DiagnosticsStore.append(context, rows));
+            result.putBoolean("stored", DiagnosticsStore.append(context, accepted));
+            result.putInt("rejected", rows.size() - accepted.size());
         } catch (IOException error) {
             throw new IllegalStateException("Diagnostic storage failure", error);
         }

@@ -41,7 +41,7 @@ final class LsposedLogReader {
     private static final Pattern DATE = Pattern.compile(
             "^[\\[ ]*(\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?|\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?)");
     private static final Pattern EVENT = Pattern.compile(
-            "^(?:[a-z][a-z_]{1,47}(?: [a-z_]{1,24}=[A-Za-z0-9_.-]{1,48}){0,10}"
+            "^(?:[a-z][a-z0-9_]{1,47}(?: [a-z0-9_]{1,24}=[A-Za-z0-9_.-]{1,48}){0,10}"
             + "|Flutter embedding classes unavailable"
             + "|diagnostic export unavailable: [A-Za-z0-9_$]{1,48})$");
 

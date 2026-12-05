@@ -48,6 +48,8 @@ final class BridgeDiagnostics {
             input.putStringArrayList("events", events);
             Bundle result = context.getContentResolver().call(DiagnosticsProvider.URI, "append", null, input);
             if (result == null) throw new IllegalStateException("Diagnostics provider unavailable");
+            int rejected = result.getInt("rejected");
+            if (rejected > 0) XposedBridge.log("JavDB115: diagnostic_events_rejected count=" + rejected);
         } catch (RuntimeException error) {
             XposedBridge.log("JavDB115: diagnostic export unavailable: " + error.getClass().getSimpleName());
             XposedBridge.log(error);
