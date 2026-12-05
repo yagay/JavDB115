@@ -19,6 +19,20 @@ final class MagnetLookupCheck {
         check(!ordinary.ltx() && ordinary.hashes().equals(Set.of(A)));
         check(A.equals(MagnetLookup.normalizeHash("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")));
         check(MagnetLookup.normalizeHash("ZZ").isEmpty());
+        var embedded = MagnetLookup.extract(Jsoup.parse(
+                "<a href='magnet:?xt=urn:btih:" + A + "&amp;dn=prefixLTXsuffix'>Copy</a>"));
+        check(embedded.ltx());
+        var catalogue = Jsoup.parse("<div class='movie-list'>"
+                + "<a class='movie-box' href='/v/exact'><span class='video-title'><strong>AB－123</strong></span></a>"
+                + "<a class='movie-box' href='/v/other'><span class='video-title'><strong>AB-1234</strong></span></a></div>");
+        check(MagnetLookup.matchingPaths(catalogue, "ab 123").equals(Set.of("/v/exact")));
+        check(MagnetLookup.matchingPaths(catalogue, "AB-999").isEmpty());
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 301; i++) many.append("<a href='magnet:?xt=urn:btih:")
+                .append(String.format("%040x", i)).append("&amp;dn=")
+                .append(i == 300 ? "LTX" : "plain").append("'>Copy</a>");
+        var tail = MagnetLookup.extract(Jsoup.parse(many.toString()));
+        check(tail.ltx() && tail.hashes().size() == 300);
         System.out.println("MagnetLookup checks passed");
     }
 

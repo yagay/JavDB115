@@ -2,6 +2,8 @@ package com.yagay.javdb115;
 
 import java.io.IOException;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -14,7 +16,7 @@ import org.jsoup.nodes.Element;
 final class MagnetLookup {
     private static final String SITE = "https://javdb.com";
     private static final Pattern PATH = Pattern.compile("/v/[A-Za-z0-9_-]{1,80}");
-    private static final Pattern LTX = Pattern.compile("(?<![A-Z0-9])LTX[0-9]*(?![A-Z0-9])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LTX = Pattern.compile("LTX", Pattern.CASE_INSENSITIVE);
     private static final Pattern HEX = Pattern.compile("[a-f0-9]{40}");
     private static final String ATTRIBUTES = "a[href], [data-magnet], [data-magnet-url], [data-clipboard-text]";
 
@@ -22,19 +24,45 @@ final class MagnetLookup {
 
     private MagnetLookup() {}
 
-    static Evidence lookup(String code) throws IOException {
-        Document search = fetch("/search?q=" + code + "&f=all");
+    static final class IncompleteLookup extends IOException {
+        final String reason;
+        IncompleteLookup(String reason) { super(reason); this.reason = reason; }
+    }
+
+    // Normalize only separators, width and case; never accept a partial identifier.
+    static String canonicalCode(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT)
+                .replaceAll("[\\s_\\-\\u2010-\\u2015\\u2212]+", "");
+    }
+
+    static Set<String> matchingPaths(Document search, String code) {
         Set<String> matching = new LinkedHashSet<>();
-        for (Element card : search.select(".movie-list .item, .video-list .item, a.movie-box")) {
-            Element label = card.selectFirst(".video-title strong, .uid");
-            Element link = card.is("a[href]") ? card : card.selectFirst("a[href]");
-            if (label == null || link == null || !code.equalsIgnoreCase(label.text().trim())) continue;
-            String path = link.attr("href");
-            if (PATH.matcher(path).matches()) matching.add(path);
+        String wanted = canonicalCode(code);
+        if (wanted.isEmpty()) return matching;
+        for (Element link : search.select("a[href]")) {
+            String path = link.attr("href").trim();
+            if (!PATH.matcher(path).matches()) continue;
+            Element card = link.closest(".movie-box, .movie-list .item, .video-list .item");
+            if (card == null) continue;
+            for (Element label : card.select(".video-title strong, .uid, [data-code], [data-uid]")) {
+                String candidate = label.hasAttr("data-code") ? label.attr("data-code")
+                        : label.hasAttr("data-uid") ? label.attr("data-uid") : label.text();
+                if (wanted.equals(canonicalCode(candidate))) matching.add(path);
+            }
         }
+        return matching;
+    }
+
+    static Evidence lookup(String code) throws IOException {
+        Document search = fetch("/search?q=" + URLEncoder.encode(code, StandardCharsets.UTF_8.name()) + "&f=all");
+        Set<String> matching = matchingPaths(search, code);
         BridgeDiagnostics.log("catalogue_search matches=" + matching.size());
-        if (matching.size() != 1) return new Evidence(false, Set.of());
-        return extract(fetch(matching.iterator().next()));
+        if (matching.size() != 1)
+            throw new IncompleteLookup(matching.isEmpty() ? "no_exact_result" : "ambiguous_result");
+        Evidence evidence = extract(fetch(matching.iterator().next()));
+        if (evidence.hashes().isEmpty() && !evidence.ltx())
+            throw new IncompleteLookup("no_verified_metadata");
+        return evidence;
     }
 
     private static Document fetch(String path) throws IOException {
@@ -68,8 +96,8 @@ final class MagnetLookup {
                 }
             }
             if (hash.isEmpty() || conflictingHash) continue;
-            hashes.add(hash);
-            if (hashes.size() > 300) break;
+            // Limit the exported hash set, not the number of names examined.
+            if (hashes.size() < 300) hashes.add(hash);
             Element row = anchor.closest("tr, .item, .panel-block, li");
             Element filename = row == null ? null : row.selectFirst(
                     ".torrent-name, .torrent-title, .magnet-name, .file-name, .filename");

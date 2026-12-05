@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.text.Normalizer;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
 public final class BridgeModule implements IXposedHookLoadPackage {
     private static final String TARGET = "xxx.pornhub.fuck";
     private static final String FLUTTER_VIEW = "io.flutter.embedding.android.FlutterView";
-    private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:[A-Z]{2,10}-[0-9]{2,8}|FC2[- ]?PPV[- ]?[0-9]{5,9})(?![A-Z0-9])");
+    private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:FC2[- ]?PPV[- ]?[0-9]{5,9}|[A-Z]{2,10}[- ][0-9]{2,8})(?![A-Z0-9])");
     private static Screen active;
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
@@ -112,12 +113,12 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     }
 
     private record Card(String code, Rect bounds) {}
-    private record Cached(MagnetLookup.Evidence evidence, long expires) {}
+    private record Cached(MagnetLookup.Evidence evidence, long expires, int failures, String status) {}
     private static final Map<String, Cached> cache = new LinkedHashMap<>(64, .75f, true);
-    private static final ScheduledExecutorService LOOKUP = Executors.newSingleThreadScheduledExecutor();
+    private static final ScheduledExecutorService LOOKUP = Executors.newScheduledThreadPool(2);
     private static final ScheduledExecutorService STORE = Executors.newSingleThreadScheduledExecutor();
     private static long nextLookupAt;
-    private static boolean lookupRunning;
+    private static final Set<String> inFlight = new HashSet<>();
 
     private static final class Screen {
         // Screen is created from the activity lifecycle, after the main Looper exists.
@@ -144,6 +145,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         int lastOwned = -1;
         int lastVisible = -1;
         int lastScanned = -1;
+        String lastCoverage = "";
         String adapterState = "";
 
         Screen(Activity activity, Class<?> flutterClass) {
@@ -276,8 +278,28 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
 
             lookupNext(now);
+            reportCoverage(now);
             match(now);
-            schedule(cards.isEmpty() ? 180 : 450);
+            schedule(cards.isEmpty() ? 180 : 350);
+        }
+
+        private void reportCoverage(long now) {
+            int confirmed = 0, negative = 0, retry = 0, pending = 0;
+            Set<String> codes = new HashSet<>();
+            for (Card item : cards) {
+                if (!codes.add(item.code)) continue;
+                Cached entry = cache.get(item.code);
+                if (entry != null && entry.evidence != null && entry.expires > now) {
+                    if (entry.evidence.ltx()) confirmed++; else negative++;
+                } else if (entry != null && entry.evidence == null && entry.expires > now) retry++;
+                else pending++;
+            }
+            String coverage = "visible=" + codes.size() + " positive=" + confirmed + " negative=" + negative
+                    + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size();
+            if (!coverage.equals(lastCoverage)) {
+                lastCoverage = coverage;
+                BridgeDiagnostics.log("catalogue_coverage " + coverage);
+            }
         }
 
         private void reportAdapter(String state) {
@@ -296,7 +318,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         private void scan(int id, Rect parentCard, Rect viewport, Set<Integer> visited, List<Card> found) {
-            if (id < 0 || id >= 65536 || visited.size() >= 240 || !visited.add(id)) return;
+            if (id < 0 || id >= 65536 || visited.size() >= 600 || !visited.add(id)) return;
             AccessibilityNodeInfo node = provider.createAccessibilityNodeInfo(id);
             if (node == null) return;
             try {
@@ -306,16 +328,18 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 float dp = activity.getResources().getDisplayMetrics().density;
                 if (node.isClickable() && bounds.width() >= 88 * dp && bounds.height() >= 88 * dp
                         && bounds.height() <= 400 * dp && bounds.width() <= viewport.width() * .95f
-                        && viewport.contains(bounds)) candidate = bounds;
+                        && Rect.intersects(viewport, bounds)) candidate = bounds;
                 if (candidate != null && Rect.intersects(viewport, bounds)) {
-                    String label = (String.valueOf(node.getText()) + "\n" + node.getContentDescription())
-                            .toUpperCase(Locale.ROOT);
+                    String label = Normalizer.normalize(
+                            String.valueOf(node.getText()) + "\n" + node.getContentDescription(),
+                            Normalizer.Form.NFKC).toUpperCase(Locale.ROOT)
+                            .replaceAll("[\\u2010-\\u2015\\u2212]", "-");
                     Matcher matcher = CODE.matcher(label);
                     if (matcher.find()) {
                         String code = matcher.group().replace(' ', '-');
                         boolean ambiguous = false;
                         while (matcher.find()) {
-                            if (!code.equals(matcher.group().replace(' ', '-'))) ambiguous = true;
+                            if (!MagnetLookup.canonicalCode(code).equals(MagnetLookup.canonicalCode(matcher.group()))) ambiguous = true;
                         }
                         if (!ambiguous) found.add(new Card(code, new Rect(candidate)));
                     }
@@ -330,40 +354,53 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         private void lookupNext(long now) {
-            if (lookupRunning || now < nextLookupAt) return;
+            if (inFlight.size() >= 2 || now < nextLookupAt) return;
             for (Card card : cards) {
                 Cached existing = cache.get(card.code);
-                if (existing != null && now < existing.expires) continue;
-                lookupRunning = true;
-                nextLookupAt = now + 1750;
+                if (inFlight.contains(card.code) || (existing != null && now < existing.expires)) continue;
+                inFlight.add(card.code);
+                nextLookupAt = now + 1000;
+                int previousFailures = existing == null ? 0 : existing.failures;
                 LOOKUP.execute(() -> {
                     long started = SystemClock.elapsedRealtime();
                     MagnetLookup.Evidence result = null;
+                    String status = "unknown";
                     BridgeDiagnostics.log("catalogue_lookup_started");
                     try {
                         result = MagnetLookup.lookup(card.code);
+                        status = "ready";
                         BridgeDiagnostics.log("catalogue_lookup_finished hashes=" + result.hashes().size()
                                 + " ltx=" + result.ltx() + " ms=" + (SystemClock.elapsedRealtime() - started));
+                    } catch (MagnetLookup.IncompleteLookup error) {
+                        status = error.reason;
+                        BridgeDiagnostics.log("catalogue_lookup_incomplete reason=" + status
+                                + " ms=" + (SystemClock.elapsedRealtime() - started));
                     } catch (org.jsoup.HttpStatusException error) {
+                        status = "http_" + error.getStatusCode();
                         BridgeDiagnostics.log("catalogue_http_error status=" + error.getStatusCode()
                                 + " ms=" + (SystemClock.elapsedRealtime() - started));
                     } catch (Exception error) {
+                        status = "error";
                         BridgeDiagnostics.log("catalogue_lookup_error type=" + error.getClass().getSimpleName()
                                 + " ms=" + (SystemClock.elapsedRealtime() - started));
                     }
                     MagnetLookup.Evidence evidence = result;
+                    String outcome = status;
                     main.post(() -> {
-                        long ttl = evidence == null ? 120000
-                                : evidence.hashes().isEmpty() ? 600000 : 3600000;
-                        cache.put(card.code, new Cached(evidence, SystemClock.elapsedRealtime() + ttl));
+                        int failures = evidence == null ? Math.min(8, previousFailures + 1) : 0;
+                        long ttl = evidence == null ? Math.min(300000L, 20000L << Math.min(4, failures - 1))
+                                : evidence.ltx() ? 3600000 : 300000;
+                        if (outcome.equals("http_429")) ttl = Math.max(ttl, 120000);
+                        cache.put(card.code, new Cached(evidence, SystemClock.elapsedRealtime() + ttl, failures, outcome));
                         if (cache.size() > 512) cache.remove(cache.keySet().iterator().next());
-                        lookupRunning = false;
+                        inFlight.remove(card.code);
                         if (active != null) {
                             int visible = 0;
                             for (Card item : active.cards) if (item.code.equals(card.code)) visible++;
                             BridgeDiagnostics.log("catalogue_result_applied visible=" + visible
-                                    + " ltx=" + (evidence != null && evidence.ltx()));
+                                    + " status=" + outcome + " ltx=" + (evidence != null && evidence.ltx()));
                             if (!active.touching && !active.screenChanging) active.layer.invalidate();
+                            active.reportCoverage(SystemClock.elapsedRealtime());
                             active.schedule(0);
                         }
                     });
