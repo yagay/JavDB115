@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
         <package android:name="xxx.pornhub.fuck" />
+        <package android:name="com.yagay.y115" />
+        <provider android:authorities="com.yagay.y115.magnetindex" />
     </queries>
     <application android:label="JavDB115" android:allowBackup="false">
         <activity android:name=".DiagnosticsActivity" android:exported="true">

@@ -3,13 +3,10 @@ package com.yagay.javdb115;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
-import android.database.ContentObserver;
-import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -41,8 +38,6 @@ import java.util.regex.Pattern;
 public final class BridgeModule implements IXposedHookLoadPackage {
     private static final String TARGET = "xxx.pornhub.fuck";
     private static final String FLUTTER_VIEW = "io.flutter.embedding.android.FlutterView";
-    private static final Uri INDEX = Uri.parse("content://com.yagay.y115.magnetindex/snapshot");
-    private static final Uri MATCH = INDEX.buildUpon().path("javdb-match").build();
     private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:[A-Z]{2,10}-[0-9]{2,8}|FC2[- ]?PPV[- ]?[0-9]{5,9})(?![A-Z0-9])");
     private static Screen active;
 
@@ -131,32 +126,24 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         final Class<?> flutterClass;
         final BadgeLayer layer;
         final Runnable refresh = this::refreshSafely;
-        final ContentObserver observer = new ContentObserver(main) {
-            @Override public void onChange(boolean selfChange) {
-                owned = Set.of();
-                generation++;
-                BridgeDiagnostics.log("y115_index_changed");
-                layer.invalidate();
-                schedule(0);
-            }
-        };
+        long refreshDue = Long.MAX_VALUE;
+        long retryMatchAt;
         View flutter;
         AccessibilityNodeProvider provider;
         List<Card> cards = List.of();
         Set<String> owned = Set.of();
         Set<String> requested = Set.of();
         long matchTime;
-        long generation;
         boolean matching;
         boolean touching;
         boolean closed;
         boolean reported;
-        boolean registered;
         boolean screenChanging;
         long nextDiagnosticAt;
         int lastLtx = -1;
         int lastOwned = -1;
         int lastVisible = -1;
+        int lastScanned = -1;
         String adapterState = "";
 
         Screen(Activity activity, Class<?> flutterClass) {
@@ -169,13 +156,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             BridgeDiagnostics.log("screen_resumed");
             ((ViewGroup) activity.getWindow().getDecorView()).addView(layer,
                     new FrameLayout.LayoutParams(-1, -1));
-            try {
-                activity.getContentResolver().registerContentObserver(INDEX, false, observer);
-                registered = true;
-                BridgeDiagnostics.log("y115_observer_registered");
-            } catch (RuntimeException ignored) {
-                BridgeDiagnostics.log("y115_observer_error type=" + ignored.getClass().getSimpleName());
-            }
+            BridgeDiagnostics.log("y115_transport mode=companion_poll");
             schedule(150);
         }
 
@@ -183,14 +164,16 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             BridgeDiagnostics.log("screen_paused");
             closed = true;
             main.removeCallbacks(refresh);
-            if (registered) activity.getContentResolver().unregisterContentObserver(observer);
             if (layer.getParent() instanceof ViewGroup group) group.removeView(layer);
         }
 
         void schedule(long delay) {
             if (closed) return;
+            long due = SystemClock.uptimeMillis() + delay;
+            if (due >= refreshDue) return;
             main.removeCallbacks(refresh);
-            main.postDelayed(refresh, delay);
+            refreshDue = due;
+            main.postAtTime(refresh, due);
         }
 
         void onTouch(MotionEvent event) {
@@ -205,17 +188,24 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         void onSemantics() {
+            if (Looper.myLooper() != main.getLooper()) {
+                main.post(this::onSemantics);
+                return;
+            }
             screenChanging = true;
-            layer.invalidate();
-            schedule(110);
+            // Do not indefinitely postpone refresh during a stream of semantics events.
+            schedule(40);
         }
 
         private void refreshSafely() {
+            refreshDue = Long.MAX_VALUE;
             try {
                 refresh();
             } catch (RuntimeException | LinkageError error) {
                 cards = List.of();
+                screenChanging = false;
                 layer.invalidate();
+                schedule(600);
                 if (!reported) {
                     reported = true;
                     BridgeDiagnostics.log("flutter_adapter_error type=" + error.getClass().getSimpleName());
@@ -231,6 +221,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
             if (flutter == null) {
                 reportAdapter("view_missing");
+                cards = List.of();
+                layer.invalidate();
                 schedule(600);
                 return;
             }
@@ -238,6 +230,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                     XposedHelpers.getObjectField(flutter, "accessibilityBridge");
             if (nextProvider == null) {
                 reportAdapter("bridge_missing");
+                cards = List.of();
+                layer.invalidate();
                 schedule(600);
                 return;
             }
@@ -274,7 +268,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             screenChanging = false;
             layer.invalidate();
             long now = SystemClock.elapsedRealtime();
-            if (now >= nextDiagnosticAt) {
+            if (now >= nextDiagnosticAt || lastScanned != cards.size()) {
+                lastScanned = cards.size();
                 BridgeDiagnostics.log("semantics_scan nodes=" + visited.size() + " cards=" + cards.size()
                         + " candidates=" + found.size());
                 nextDiagnosticAt = now + 15000;
@@ -282,7 +277,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
 
             lookupNext(now);
             match(now);
-            schedule(450);
+            schedule(cards.isEmpty() ? 180 : 450);
         }
 
         private void reportAdapter(String state) {
@@ -363,7 +358,14 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                         cache.put(card.code, new Cached(evidence, SystemClock.elapsedRealtime() + ttl));
                         if (cache.size() > 512) cache.remove(cache.keySet().iterator().next());
                         lookupRunning = false;
-                        if (active != null) active.schedule(0);
+                        if (active != null) {
+                            int visible = 0;
+                            for (Card item : active.cards) if (item.code.equals(card.code)) visible++;
+                            BridgeDiagnostics.log("catalogue_result_applied visible=" + visible
+                                    + " ltx=" + (evidence != null && evidence.ltx()));
+                            if (!active.touching && !active.screenChanging) active.layer.invalidate();
+                            active.schedule(0);
+                        }
                     });
                 });
                 return;
@@ -382,41 +384,60 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 requested = Set.of();
                 return;
             }
-            if (matching || (hashes.equals(requested) && now - matchTime < 15000)) return;
+            if (matching || now < retryMatchAt ||
+                    (hashes.equals(requested) && now - matchTime < 15000)) return;
             if (now - matchTime >= 15000) owned = Set.of();
-            if (!hashes.equals(requested)) {
-                Set<String> stillVisible = new HashSet<>(owned);
-                stillVisible.retainAll(hashes);
-                owned = stillVisible;
-            }
+            Set<String> stillVisible = new HashSet<>(owned);
+            stillVisible.retainAll(hashes);
+            owned = stillVisible;
             matching = true;
-            requested = hashes;
-            long revision = generation;
+            requested = Set.copyOf(hashes);
             STORE.execute(() -> {
                 long started = SystemClock.elapsedRealtime();
                 Set<String> result = new HashSet<>();
                 List<String> all = new ArrayList<>(hashes);
-                int nullCursors = 0;
+                String status = "ready";
                 BridgeDiagnostics.log("y115_match_started hashes=" + all.size());
                 try {
                     for (int from = 0; from < all.size(); from += 256) {
-                        String[] batch = all.subList(from, Math.min(from + 256, all.size())).toArray(new String[0]);
-                        try (Cursor cursor = activity.getContentResolver().query(MATCH, null, null, batch, null)) {
-                            if (cursor == null) nullCursors++;
-                            else while (cursor.moveToNext()) result.add(cursor.getString(0));
+                        ArrayList<String> batch = new ArrayList<>(all.subList(from, Math.min(from + 256, all.size())));
+                        Bundle input = new Bundle();
+                        input.putStringArrayList("hashes", batch);
+                        Bundle reply = activity.getContentResolver().call(DiagnosticsProvider.URI, "match", null, input);
+                        if (reply == null) { status = "bridge_unavailable"; break; }
+                        status = reply.getString("status", "protocol_error");
+                        if (!"ready".equals(status)) break;
+                        ArrayList<String> matches = reply.getStringArrayList("matches");
+                        if (matches == null || !batch.containsAll(matches)) {
+                            status = "protocol_error";
+                            break;
                         }
+                        result.addAll(matches);
                     }
                 } catch (RuntimeException error) {
-                    result.clear();
+                    status = "bridge_error";
                     BridgeDiagnostics.log("y115_match_error type=" + error.getClass().getSimpleName());
                 }
-                BridgeDiagnostics.log("y115_match_finished matched=" + result.size() + " null_cursors=" + nullCursors
+                boolean ready = "ready".equals(status);
+                if (!ready) result.clear();
+                BridgeDiagnostics.log("y115_match_finished status=" + status + " matched=" + result.size()
                         + " ms=" + (SystemClock.elapsedRealtime() - started));
                 main.post(() -> {
                     matching = false;
-                    matchTime = revision == generation ? SystemClock.elapsedRealtime() : 0;
-                    if (!closed && revision == generation) owned = result;
+                    if (closed) return;
+                    matchTime = ready ? SystemClock.elapsedRealtime() : 0;
+                    retryMatchAt = ready ? 0 : SystemClock.elapsedRealtime() + 5000;
+                    Set<String> current = new HashSet<>();
+                    for (Card item : cards) {
+                        Cached entry = cache.get(item.code);
+                        if (entry != null && entry.evidence != null &&
+                                entry.expires > SystemClock.elapsedRealtime())
+                            current.addAll(entry.evidence.hashes());
+                    }
+                    result.retainAll(current);
+                    owned = result;
                     layer.invalidate();
+                    schedule(0);
                 });
             });
         }
