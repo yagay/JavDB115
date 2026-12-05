@@ -1,5 +1,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="xxx.pornhub.fuck" />
+    </queries>
     <application android:label="JavDB 115 封面联动" android:allowBackup="false">
+        <activity android:name=".DiagnosticsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- JavDB queries SEND */*; this only matches our diagnostic MIME type. -->
+        <activity-alias android:name=".DiagnosticsVisibility" android:targetActivity=".DiagnosticsActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.yagay.javdb115.diagnostics" />
+            </intent-filter>
+        </activity-alias>
+        <provider android:name=".DiagnosticsProvider"
+            android:authorities="com.yagay.javdb115.diagnostics"
+            android:exported="true" android:grantUriPermissions="false" />
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="在官方 JavDB 封面显示 LTX 和 115 角标" />
         <meta-data android:name="xposedminversion" android:value="82" />

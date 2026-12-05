@@ -35,7 +35,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,7 +51,10 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         if (!TARGET.equals(load.packageName) || !TARGET.equals(load.processName)) return;
         Class<?> flutterView = XposedHelpers.findClassIfExists(FLUTTER_VIEW, load.classLoader);
         Class<?> bridge = XposedHelpers.findClassIfExists("io.flutter.view.AccessibilityBridge", load.classLoader);
-        if (flutterView == null || bridge == null) return;
+        if (flutterView == null || bridge == null) {
+            XposedBridge.log("JavDB115: Flutter embedding classes unavailable");
+            return;
+        }
 
         XposedHelpers.findAndHookMethod(Activity.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -70,6 +72,14 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Application application = (Application) param.thisObject;
+                BridgeDiagnostics.attach(application);
+                BridgeDiagnostics.log("module_loaded sdk=" + android.os.Build.VERSION.SDK_INT);
+                try {
+                    long version = application.getPackageManager().getPackageInfo(TARGET, 0).getLongVersionCode();
+                    BridgeDiagnostics.log("target_app version_code=" + version);
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                    BridgeDiagnostics.log("target_version_unavailable");
+                }
                 application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
                     @Override public void onActivityResumed(Activity activity) {
                         if (active != null) active.close();
@@ -109,6 +119,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             @Override public void onChange(boolean selfChange) {
                 owned = Set.of();
                 generation++;
+                BridgeDiagnostics.log("y115_index_changed");
                 layer.invalidate();
                 schedule(0);
             }
@@ -127,6 +138,10 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         boolean registered;
         boolean screenChanging;
         long nextDiagnosticAt;
+        int lastLtx = -1;
+        int lastOwned = -1;
+        int lastVisible = -1;
+        String adapterState = "";
 
         Screen(Activity activity, Class<?> flutterClass) {
             this.activity = activity;
@@ -135,18 +150,21 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         void start() {
+            BridgeDiagnostics.log("screen_resumed");
             ((ViewGroup) activity.getWindow().getDecorView()).addView(layer,
                     new FrameLayout.LayoutParams(-1, -1));
             try {
                 activity.getContentResolver().registerContentObserver(INDEX, false, observer);
                 registered = true;
+                BridgeDiagnostics.log("y115_observer_registered");
             } catch (RuntimeException ignored) {
-                XposedBridge.log("JavDB115: Y115 index observer unavailable");
+                BridgeDiagnostics.log("y115_observer_error type=" + ignored.getClass().getSimpleName());
             }
             schedule(150);
         }
 
         void close() {
+            BridgeDiagnostics.log("screen_paused");
             closed = true;
             MAIN.removeCallbacks(refresh);
             if (registered) activity.getContentResolver().unregisterContentObserver(observer);
@@ -184,7 +202,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 layer.invalidate();
                 if (!reported) {
                     reported = true;
-                    XposedBridge.log("JavDB115: Flutter adapter unavailable: " + error.getClass().getSimpleName());
+                    BridgeDiagnostics.log("flutter_adapter_error type=" + error.getClass().getSimpleName());
                 }
             }
         }
@@ -196,12 +214,14 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 provider = null;
             }
             if (flutter == null) {
+                reportAdapter("view_missing");
                 schedule(600);
                 return;
             }
             AccessibilityNodeProvider nextProvider = (AccessibilityNodeProvider)
                     XposedHelpers.getObjectField(flutter, "accessibilityBridge");
             if (nextProvider == null) {
+                reportAdapter("bridge_missing");
                 schedule(600);
                 return;
             }
@@ -209,6 +229,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 provider = nextProvider;
                 Object channel = XposedHelpers.getObjectField(provider, "accessibilityChannel");
                 XposedHelpers.callMethod(channel, "onAndroidAccessibilityEnabled");
+                reportAdapter("semantics_enabled");
             }
 
             Rect viewport = new Rect();
@@ -238,13 +259,29 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             layer.invalidate();
             long now = SystemClock.elapsedRealtime();
             if (now >= nextDiagnosticAt) {
-                XposedBridge.log("JavDB115: semantics nodes=" + visited.size() + ", candidate cards=" + cards.size());
+                BridgeDiagnostics.log("semantics_scan nodes=" + visited.size() + " cards=" + cards.size()
+                        + " candidates=" + found.size());
                 nextDiagnosticAt = now + 15000;
             }
 
             lookupNext(now);
             match(now);
             schedule(450);
+        }
+
+        private void reportAdapter(String state) {
+            if (!state.equals(adapterState)) {
+                adapterState = state;
+                BridgeDiagnostics.log("flutter_adapter state=" + state);
+            }
+        }
+
+        void reportBadges(int visible, int ltx, int owned) {
+            if (lastVisible == visible && lastLtx == ltx && lastOwned == owned) return;
+            lastVisible = visible;
+            lastLtx = ltx;
+            lastOwned = owned;
+            BridgeDiagnostics.log("badges_drawn visible=" + visible + " ltx=" + ltx + " owned=" + owned);
         }
 
         private void scan(int id, Rect parentCard, Rect viewport, Set<Integer> visited, List<Card> found) {
@@ -289,11 +326,19 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 lookupRunning = true;
                 nextLookupAt = now + 1750;
                 LOOKUP.execute(() -> {
+                    long started = SystemClock.elapsedRealtime();
                     MagnetLookup.Evidence result = null;
+                    BridgeDiagnostics.log("catalogue_lookup_started");
                     try {
                         result = MagnetLookup.lookup(card.code);
+                        BridgeDiagnostics.log("catalogue_lookup_finished hashes=" + result.hashes().size()
+                                + " ltx=" + result.ltx() + " ms=" + (SystemClock.elapsedRealtime() - started));
+                    } catch (org.jsoup.HttpStatusException error) {
+                        BridgeDiagnostics.log("catalogue_http_error status=" + error.getStatusCode()
+                                + " ms=" + (SystemClock.elapsedRealtime() - started));
                     } catch (Exception error) {
-                        XposedBridge.log("JavDB115: catalogue lookup unavailable: " + error.getClass().getSimpleName());
+                        BridgeDiagnostics.log("catalogue_lookup_error type=" + error.getClass().getSimpleName()
+                                + " ms=" + (SystemClock.elapsedRealtime() - started));
                     }
                     MagnetLookup.Evidence evidence = result;
                     MAIN.post(() -> {
@@ -332,19 +377,25 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             requested = hashes;
             long revision = generation;
             STORE.execute(() -> {
+                long started = SystemClock.elapsedRealtime();
                 Set<String> result = new HashSet<>();
                 List<String> all = new ArrayList<>(hashes);
+                int nullCursors = 0;
+                BridgeDiagnostics.log("y115_match_started hashes=" + all.size());
                 try {
                     for (int from = 0; from < all.size(); from += 256) {
                         String[] batch = all.subList(from, Math.min(from + 256, all.size())).toArray(new String[0]);
                         try (Cursor cursor = activity.getContentResolver().query(MATCH, null, null, batch, null)) {
-                            if (cursor != null) while (cursor.moveToNext()) result.add(cursor.getString(0));
+                            if (cursor == null) nullCursors++;
+                            else while (cursor.moveToNext()) result.add(cursor.getString(0));
                         }
                     }
                 } catch (RuntimeException error) {
                     result.clear();
-                    XposedBridge.log("JavDB115: Y115 match unavailable: " + error.getClass().getSimpleName());
+                    BridgeDiagnostics.log("y115_match_error type=" + error.getClass().getSimpleName());
                 }
+                BridgeDiagnostics.log("y115_match_finished matched=" + result.size() + " null_cursors=" + nullCursors
+                        + " ms=" + (SystemClock.elapsedRealtime() - started));
                 MAIN.post(() -> {
                     matching = false;
                     matchTime = revision == generation ? SystemClock.elapsedRealtime() : 0;
@@ -382,15 +433,23 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             getLocationOnScreen(origin);
             float dp = getResources().getDisplayMetrics().density;
             long now = SystemClock.elapsedRealtime();
+            int ltx = 0;
+            int owned = 0;
             for (Card card : screen.cards) {
                 Cached entry = cache.get(card.code);
                 if (entry == null || entry.evidence == null || entry.expires <= now) continue;
                 float right = card.bounds.right - origin[0] - 5 * dp;
                 float top = card.bounds.top - origin[1] + 5 * dp;
-                if (entry.evidence.hashes().stream().anyMatch(screen.owned::contains))
+                if (entry.evidence.hashes().stream().anyMatch(screen.owned::contains)) {
                     right = badge(canvas, "115", right, top, dp, 0xff2267b0);
-                if (entry.evidence.ltx()) badge(canvas, "LTX", right, top, dp, 0xff9d571a);
+                    owned++;
+                }
+                if (entry.evidence.ltx()) {
+                    badge(canvas, "LTX", right, top, dp, 0xff9d571a);
+                    ltx++;
+                }
             }
+            screen.reportBadges(screen.cards.size(), ltx, owned);
         }
 
         private float badge(Canvas canvas, String label, float right, float top, float dp, int colour) {

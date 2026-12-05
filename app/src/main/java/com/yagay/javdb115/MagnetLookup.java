@@ -32,6 +32,7 @@ final class MagnetLookup {
             String path = link.attr("href");
             if (PATH.matcher(path).matches()) matching.add(path);
         }
+        BridgeDiagnostics.log("catalogue_search matches=" + matching.size());
         if (matching.size() != 1) return new Evidence(false, Set.of());
         return extract(fetch(matching.iterator().next()));
     }
