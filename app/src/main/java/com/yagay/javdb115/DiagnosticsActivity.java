@@ -2,6 +2,7 @@ package com.yagay.javdb115;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -19,10 +20,13 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public final class DiagnosticsActivity extends Activity {
     private static final int EXPORT = 104;
+    private static final String STOP_JAVDB = "am force-stop --user current " + DiagnosticsProvider.TARGET;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private Button restart;
     private TextView preview;
     private TextView status;
 
@@ -50,6 +54,7 @@ public final class DiagnosticsActivity extends Activity {
             status.setText(enabled ? "已开启日志记录" : "已暂停日志记录");
         });
         layout.addView(capture);
+        restart = button(layout, "一键重启 JavDB", this::restartJavDb);
         button(layout, "刷新", this::refresh);
         button(layout, "导出完整日志", this::chooseDestination);
         button(layout, "清空日志", this::confirmClear);
@@ -75,11 +80,56 @@ public final class DiagnosticsActivity extends Activity {
         super.onDestroy();
     }
 
-    private void button(LinearLayout parent, String label, Runnable action) {
+    private Button button(LinearLayout parent, String label, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
         button.setOnClickListener(view -> action.run());
         parent.addView(button);
+        return button;
+    }
+
+    private void restartJavDb() {
+        Intent launcher = getPackageManager().getLaunchIntentForPackage(DiagnosticsProvider.TARGET);
+        if (launcher == null) {
+            status.setText("未找到官方 JavDB 的启动入口");
+            return;
+        }
+        restart.setEnabled(false);
+        status.setText("正在重启 JavDB，若出现提示请授予 Root 权限");
+        io.execute(() -> {
+            String failure = stopJavDb();
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                restart.setEnabled(true);
+                if (failure != null) {
+                    status.setText(failure);
+                    return;
+                }
+                try {
+                    startActivity(launcher);
+                    status.setText("已重启 JavDB");
+                } catch (ActivityNotFoundException | SecurityException error) {
+                    status.setText("已停止 JavDB，但系统未能重新打开，请从桌面打开");
+                }
+            });
+        });
+    }
+
+    private static String stopJavDb() {
+        Process root = null;
+        try {
+            root = new ProcessBuilder("su", "-c", STOP_JAVDB)
+                    .redirectErrorStream(true).start();
+            if (!root.waitFor(30, TimeUnit.SECONDS)) return "重启超时，请检查 Root 授权后重试";
+            return root.exitValue() == 0 ? null : "无法停止 JavDB，请检查 Root 授权";
+        } catch (IOException error) {
+            return "无法启动 Root 服务，请检查 KernelSU 是否已授权";
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return "重启已中断";
+        } finally {
+            if (root != null) root.destroyForcibly();
+        }
     }
 
     private void refresh() {
