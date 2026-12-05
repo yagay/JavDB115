@@ -44,7 +44,7 @@ final class DiagnosticsStore {
         StringBuilder result = new StringBuilder();
         for (String name : List.of(PREVIOUS, CURRENT)) {
             File file = new File(context.getFilesDir(), name);
-            if (file.isFile()) result.append(Files.readString(file.toPath(), StandardCharsets.UTF_8));
+            if (file.isFile()) result.append(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
         }
         return result.toString();
     }
