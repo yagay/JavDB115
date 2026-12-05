@@ -48,7 +48,7 @@ final class LsposedLogReader {
             capture = File.createTempFile("lsposed-", ".txt", context.getCacheDir());
             root = new ProcessBuilder("su", "-c", COMMAND)
                     .redirectOutput(capture)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                    .redirectError(new File("/dev/null")).start();
             if (!root.waitFor(25, TimeUnit.SECONDS)) return "读取超时，请检查 Root 授权。";
             if (root.exitValue() == 14) return "未找到可读的 LSPosed 模块日志文件。";
             if (root.exitValue() != 0) return "无法读取 LSPosed 日志，请检查 Root 授权。";
