@@ -13,6 +13,14 @@ final class DetailObservationCheck {
         expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX.mp4"), false).code() == null);
         expect(DetailObservation.inspect(List.of("AB-123", "Magnet links", "https://example.invalid/AB-123-LTX.mp4"), false).code() == null);
         expect("AB123".equals(DetailObservation.inspect(List.of("AB－123", "磁力連結", "AB-123-ｌｔｘ.mp4"), false).code()));
+        var structural = List.of("AB-123", "AB-123-LTX.mkv\n1.5 GB", "AB-123-other.mp4\n2 GB");
+        expect("AB123".equals(DetailObservation.inspect(structural, false).code()));
+        expect("confirmed_structure".equals(DetailObservation.inspect(structural, false).state()));
+        expect(DetailObservation.inspect(structural, true).code() == null);
+        expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX.mkv\n1.5 GB"), false).code() == null);
+        expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX.mkv\n1.5 GB", "AB-123-LTX.mkv 1.5 GB"), false).code() == null);
+        expect(DetailObservation.inspect(List.of("AB-123", "AB-124-LTX.mkv\n1.5 GB", "AB-123-other.mp4\n2 GB"), false).code() == null);
+        expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX 1.5 GB", "AB-123-other 2 GB"), false).code() == null);
         System.out.println("DetailObservation checks passed");
     }
     private static void expect(boolean ok) { if (!ok) throw new AssertionError("Unexpected detail observation"); }

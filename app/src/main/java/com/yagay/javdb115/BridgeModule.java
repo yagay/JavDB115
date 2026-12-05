@@ -319,7 +319,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             DetailObservation.Result result = DetailObservation.inspect(new ArrayList<>(labels), !cards.isEmpty());
             String summary = "state=" + result.state() + " labels=" + labels.size()
                     + " headers=" + result.headers() + " sections=" + result.sections()
-                    + " rows=" + result.rows() + " ltx_rows=" + result.ltxRows();
+                    + " rows=" + result.rows() + " ltx_rows=" + result.ltxRows()
+                    + " matched_rows=" + result.matchedRows() + " matched_ltx=" + result.matchedLtx();
             if (!summary.equals(lastDetailDiagnostic)) {
                 lastDetailDiagnostic = summary;
                 BridgeDiagnostics.log("detail_observation " + summary);

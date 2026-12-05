@@ -16,7 +16,7 @@ final class DetailObservation {
     private static final Pattern SIZE = Pattern.compile("(?<![A-Z0-9])\\d+(?:[.,]\\d+)?\\s*(?:[KMGT]I?B)(?![A-Z])");
     private static final Pattern FILE = Pattern.compile("\\.(?:MP4|MKV|AVI|MOV|WMV|TS|TORRENT)(?![A-Z0-9])");
     private static final Pattern NAME = Pattern.compile("^(?:文件名|檔名|档名|FILE\\s*NAME|磁力名称|磁力名稱)\\s*[:：]");
-    record Result(String code, int headers, int sections, int rows, int ltxRows, String state) {}
+    record Result(String code, int headers, int sections, int rows, int ltxRows, int matchedRows, int matchedLtx, String state) {}
 
     private DetailObservation() {}
 
@@ -30,6 +30,8 @@ final class DetailObservation {
     static Result inspect(List<String> labels, boolean listVisible) {
         Set<String> ids = new LinkedHashSet<>();
         Set<String> ltxIds = new LinkedHashSet<>();
+        java.util.Map<String, Set<String>> sizedRows = new java.util.HashMap<>();
+        java.util.Map<String, Set<String>> sizedLtxRows = new java.util.HashMap<>();
         int sections = 0, rows = 0, ltxRows = 0;
         for (String raw : labels) {
             if (raw == null || raw.length() > 2048) continue;
@@ -43,23 +45,40 @@ final class DetailObservation {
                 if (SECTION.matcher(line).matches()) sections++;
             }
             // Require a file-like row with its own ID; a title containing LTX is not enough.
-            if (!SIZE.matcher(normalized).find() && !FILE.matcher(normalized).find()
-                    && !NAME.matcher(normalized).find()) continue;
+            boolean hasSize = SIZE.matcher(normalized).find();
+            boolean named = FILE.matcher(normalized).find() || NAME.matcher(normalized).find();
+            if (!hasSize && !named) continue;
             rows++;
-            if (!normalized.contains("LTX")) continue;
-            ltxRows++;
+            boolean ltx = normalized.contains("LTX");
+            if (ltx) ltxRows++;
             var match = CODE.matcher(normalized);
             Set<String> rowIds = new LinkedHashSet<>();
             while (match.find()) rowIds.add(key(match.group()));
-            if (rowIds.size() == 1) ltxIds.add(rowIds.iterator().next());
+            if (rowIds.size() == 1) {
+                String rowId = rowIds.iterator().next();
+                if (ltx) ltxIds.add(rowId);
+                // A size plus a filename/explicit filename field is stronger evidence than
+                // a mere title. Deduplicate normalized rows before using the fallback.
+                if (hasSize && named) {
+                    String identity = normalized.replaceAll("\\s+", " ").trim();
+                    sizedRows.computeIfAbsent(rowId, ignored -> new LinkedHashSet<>()).add(identity);
+                    if (ltx) sizedLtxRows.computeIfAbsent(rowId, ignored -> new LinkedHashSet<>()).add(identity);
+                }
+            }
         }
         String code = null;
         String state;
+        String headerId = ids.size() == 1 ? ids.iterator().next() : "";
+        int matchedRows = sizedRows.getOrDefault(headerId, Set.of()).size();
+        int matchedLtx = sizedLtxRows.getOrDefault(headerId, Set.of()).size();
         if (listVisible) state = "list";
-        else if (sections == 0) state = "section_missing";
         else if (ids.size() != 1) state = ids.isEmpty() ? "header_missing" : "header_ambiguous";
-        else if (!ltxIds.contains(ids.iterator().next())) state = "no_confirmed_row";
-        else { code = ids.iterator().next(); state = "confirmed"; }
-        return new Result(code, ids.size(), sections, rows, ltxRows, state);
+        else if (sections > 0 && ltxIds.contains(headerId)) { code = headerId; state = "confirmed"; }
+        else if (sections == 0 && matchedRows >= 2 && matchedLtx >= 1) {
+            code = headerId;
+            state = "confirmed_structure";
+        } else if (sections == 0) state = "structure_unconfirmed";
+        else state = "no_confirmed_row";
+        return new Result(code, ids.size(), sections, rows, ltxRows, matchedRows, matchedLtx, state);
     }
 }
