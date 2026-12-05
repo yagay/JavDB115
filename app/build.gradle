@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' version '8.11.1' }
+
+android {
+    namespace 'com.yagay.javdb115'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.yagay.javdb115'
+        minSdk 34
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly 'de.robv.android.xposed:api:82'
+    implementation 'org.jsoup:jsoup:1.21.1'
+}
