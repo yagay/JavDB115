@@ -56,6 +56,7 @@ public final class DiagnosticsActivity extends Activity {
         layout.addView(capture);
         restart = button(layout, "一键重启 JavDB", this::restartJavDb);
         button(layout, "刷新", this::refresh);
+        button(layout, "读 LSPosed 日志", this::readLsposedLogs);
         button(layout, "导出完整日志", this::chooseDestination);
         button(layout, "清空日志", this::confirmClear);
 
@@ -147,6 +148,18 @@ public final class DiagnosticsActivity extends Activity {
         });
     }
 
+    private void readLsposedLogs() {
+        status.setText("正在读取 LSPosed 日志，若出现提示请授予 Root 权限");
+        io.execute(() -> {
+            String logs = LsposedLogReader.read(this);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                preview.setText(logs);
+                status.setText("LSPosed 读取结果");
+            });
+        });
+    }
+
     private void chooseDestination() {
         String date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -160,11 +173,14 @@ public final class DiagnosticsActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request != EXPORT || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri destination = data.getData();
+        status.setText("正在导出并读取 LSPosed 日志");
         io.execute(() -> {
+            String lsposed = LsposedLogReader.read(this);
             try (OutputStream out = getContentResolver().openOutputStream(destination, "wt")) {
                 if (out == null) throw new IOException();
                 String content = "JavDB115 " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName
-                        + "\nAndroid API " + Build.VERSION.SDK_INT + "\n\n" + DiagnosticsStore.snapshot(this);
+                        + "\nAndroid API " + Build.VERSION.SDK_INT + "\n\n" + DiagnosticsStore.snapshot(this)
+                        + "\n--- LSPosed ---\n" + lsposed + "\n";
                 out.write(content.getBytes(StandardCharsets.UTF_8));
                 message("日志已导出");
             } catch (Exception error) {
