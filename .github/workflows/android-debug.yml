@@ -28,6 +28,11 @@ jobs:
       - name: Install Android SDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+      - name: Verify detail observation classifier
+        run: |
+          mkdir -p build/detail-check
+          javac -d build/detail-check app/src/main/java/com/yagay/javdb115/DetailObservation.java verification/DetailObservationCheck.java
+          java -cp build/detail-check com.yagay.javdb115.DetailObservationCheck
       - name: Assemble Debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Verify APK signature

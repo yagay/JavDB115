@@ -38,6 +38,7 @@ public final class DiagnosticsProvider extends ContentProvider {
         if ("probe_config".equals(method)) {
             Bundle result = new Bundle();
             result.putBoolean("enabled", DiagnosticsStore.enabled(context) && DiagnosticsStore.deepEnabled(context));
+            result.putBoolean("web_lookup", DiagnosticsStore.webLookupEnabled(context));
             return result;
         }
         if ("match".equals(method)) {

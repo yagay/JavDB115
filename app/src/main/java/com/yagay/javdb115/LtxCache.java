@@ -58,9 +58,26 @@ final class LtxCache {
 
     static MagnetLookup.Evidence freshEvidence(String code) {
         Saved item = saved.get(key(code));
-        if (item == null) return null;
+        if (item == null || item.evidence.hashes().isEmpty()) return null;
         long age = System.currentTimeMillis() - item.time;
         return age >= 0 && age < HASH_TTL ? item.evidence : null;
+    }
+
+    // Visible-name evidence has no hash. Do not replace existing verified hash metadata.
+    static synchronized boolean rememberMark(String code) {
+        if (!ready || prefs == null) return false;
+        String k = key(code);
+        if (saved.containsKey(k)) return true;
+        long time = System.currentTimeMillis();
+        try {
+            if (!prefs.edit().putString(k, time + "|").commit()) return false;
+            saved.put(k, new Saved(time, new MagnetLookup.Evidence(true, Set.of())));
+            BridgeDiagnostics.log("ltx_cache_saved success=true count=" + saved.size());
+            return true;
+        } catch (RuntimeException error) {
+            BridgeDiagnostics.log("ltx_cache_save_error type=" + error.getClass().getSimpleName());
+            return false;
+        }
     }
 
     // Called on a catalogue worker; commit is off the UI thread.

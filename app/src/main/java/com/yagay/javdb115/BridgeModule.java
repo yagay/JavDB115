@@ -128,6 +128,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     private static final Map<String, Cached> cache = new LinkedHashMap<>(64, .75f, true);
     private static final ScheduledExecutorService LOOKUP = Executors.newSingleThreadScheduledExecutor();
     private static final ScheduledExecutorService STORE = Executors.newSingleThreadScheduledExecutor();
+    private static final ScheduledExecutorService LOCAL_MARKS = Executors.newSingleThreadScheduledExecutor();
+    private static final Set<String> savingMarks = new HashSet<>();
     private static long nextLookupAt;
     private static final Set<String> inFlight = new HashSet<>();
 
@@ -169,6 +171,9 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         int lastScanned = -1;
         String lastCoverage = "";
         String adapterState = "";
+        String detailCandidate;
+        long detailCandidateAt;
+        String lastDetailDiagnostic = "";
 
         Screen(Activity activity, Class<?> flutterClass) {
             this.activity = activity;
@@ -240,6 +245,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         private void refresh() {
             if (closed) return;
             if (flutter == null || !flutter.isAttachedToWindow()) {
+                detailCandidate = null;
                 flutter = findView(activity.getWindow().getDecorView(), flutterClass);
                 provider = null;
             }
@@ -260,6 +266,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 return;
             }
             if (provider != nextProvider) {
+                detailCandidate = null;
                 provider = nextProvider;
                 Object channel = XposedHelpers.getObjectField(provider, "accessibilityChannel");
                 XposedHelpers.callMethod(channel, "onAndroidAccessibilityEnabled");
@@ -277,7 +284,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             viewport.offset(offset[0], offset[1]);
             List<Card> found = new ArrayList<>();
             Set<Integer> visited = new HashSet<>();
-            scan(0, null, viewport, visited, found);
+            Set<String> visibleLabels = new LinkedHashSet<>();
+            scan(0, null, viewport, visited, found, visibleLabels);
             Map<Rect, Set<String>> grouped = new LinkedHashMap<>();
             for (Card card : found) {
                 grouped.computeIfAbsent(card.bounds, ignored -> new LinkedHashSet<>()).add(card.code);
@@ -300,10 +308,45 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 nextDiagnosticAt = now + 15000;
             }
 
+            observeDetail(visibleLabels, now);
             lookupNext(now);
             reportCoverage(now);
             match(now);
             schedule(cards.isEmpty() ? 180 : 350);
+        }
+
+        private void observeDetail(Set<String> labels, long now) {
+            DetailObservation.Result result = DetailObservation.inspect(new ArrayList<>(labels), !cards.isEmpty());
+            String summary = "state=" + result.state() + " labels=" + labels.size()
+                    + " headers=" + result.headers() + " sections=" + result.sections()
+                    + " rows=" + result.rows() + " ltx_rows=" + result.ltxRows();
+            if (!summary.equals(lastDetailDiagnostic)) {
+                lastDetailDiagnostic = summary;
+                BridgeDiagnostics.log("detail_observation " + summary);
+            }
+            String code = result.code();
+            if (code == null || !LtxCache.isReady()) {
+                detailCandidate = null;
+                return;
+            }
+            // Require two independent visible snapshots, not a transient navigation frame.
+            if (!code.equals(detailCandidate)) {
+                detailCandidate = code;
+                detailCandidateAt = now;
+                return;
+            }
+            if (now - detailCandidateAt < 120 || LtxCache.contains(code) || !savingMarks.add(code)) return;
+            LOCAL_MARKS.execute(() -> {
+                boolean saved = LtxCache.rememberMark(code);
+                BridgeDiagnostics.log("detail_mark_saved success=" + saved);
+                main.post(() -> {
+                    savingMarks.remove(code);
+                    if (active != null) {
+                        active.layer.invalidate();
+                        active.schedule(0);
+                    }
+                });
+            });
         }
 
         private void reportCoverage(long now) {
@@ -321,7 +364,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
             String coverage = "visible=" + codes.size() + " positive=" + confirmed + " negative=" + negative
                     + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size()
-                    + " saved=" + saved + " paused=" + (MagnetLookup.pauseReason() != null);
+                    + " saved=" + saved + " paused=" + (MagnetLookup.pauseReason() != null)
+                    + " web=" + RuntimeProbe.webLookupEnabled();
             if (!coverage.equals(lastCoverage)) {
                 lastCoverage = coverage;
                 BridgeDiagnostics.log("catalogue_coverage " + coverage);
@@ -343,13 +387,19 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             BridgeDiagnostics.log("badges_drawn visible=" + visible + " ltx=" + ltx + " owned=" + owned);
         }
 
-        private void scan(int id, Rect parentCard, Rect viewport, Set<Integer> visited, List<Card> found) {
+        private void scan(int id, Rect parentCard, Rect viewport, Set<Integer> visited, List<Card> found,
+                          Set<String> visibleLabels) {
             if (id < 0 || id >= 65536 || visited.size() >= 600 || !visited.add(id)) return;
             AccessibilityNodeInfo node = provider.createAccessibilityNodeInfo(id);
             if (node == null) return;
             try {
                 Rect bounds = new Rect();
                 node.getBoundsInScreen(bounds);
+                if (node.isVisibleToUser() && !node.isPassword() && !node.isEditable()
+                        && Rect.intersects(viewport, bounds) && visibleLabels.size() < 600) {
+                    addVisibleLabel(visibleLabels, node.getText());
+                    addVisibleLabel(visibleLabels, node.getContentDescription());
+                }
                 Rect candidate = parentCard;
                 float dp = activity.getResources().getDisplayMetrics().density;
                 if (node.isClickable() && bounds.width() >= 88 * dp && bounds.height() >= 88 * dp
@@ -372,15 +422,19 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 }
                 for (int i = 0; i < node.getChildCount(); i++) {
                     long child = (long) XposedHelpers.callMethod(node, "getChildId", i);
-                    scan((int) (child >> 32), candidate, viewport, visited, found);
+                    scan((int) (child >> 32), candidate, viewport, visited, found, visibleLabels);
                 }
             } finally {
                 node.recycle();
             }
         }
 
+        private static void addVisibleLabel(Set<String> labels, CharSequence value) {
+            if (value != null && value.length() > 0 && value.length() <= 2048) labels.add(value.toString());
+        }
+
         private void lookupNext(long now) {
-            if (!LtxCache.isReady() || MagnetLookup.pauseReason() != null || !inFlight.isEmpty() || now < nextLookupAt) return;
+            if (!RuntimeProbe.webLookupEnabled() || !LtxCache.isReady() || MagnetLookup.pauseReason() != null || !inFlight.isEmpty() || now < nextLookupAt) return;
             for (Card card : cards) {
                 Cached existing = cache.get(card.code);
                 if (inFlight.contains(card.code) || (existing != null && now < existing.expires)

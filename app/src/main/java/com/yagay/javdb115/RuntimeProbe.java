@@ -17,6 +17,8 @@ import org.jsoup.nodes.Document;
 /** Read-only diagnostic metadata; never inspect payload contents or request credentials. */
 final class RuntimeProbe {
     private static volatile boolean enabled;
+    private static volatile boolean webLookup;
+    static boolean webLookupEnabled() { return webLookup; }
     private static final Map<String, Long> samples = new ConcurrentHashMap<>();
     private RuntimeProbe() {}
 
@@ -26,6 +28,8 @@ final class RuntimeProbe {
             try {
                 Bundle config = app.getContentResolver().call(DiagnosticsProvider.URI, "probe_config", null, null);
                 enabled = config != null && config.getBoolean("enabled");
+                webLookup = config != null && config.getBoolean("web_lookup");
+                BridgeDiagnostics.log("catalogue_config web=" + webLookup);
                 BridgeDiagnostics.log("probe_config enabled=" + enabled);
                 if (!enabled) return;
                 inspectApk(app);
