@@ -27,6 +27,10 @@ final class MagnetLookupCheck {
                 + "<a class='movie-box' href='/v/other'><span class='video-title'><strong>AB-1234</strong></span></a></div>");
         check(MagnetLookup.matchingPaths(catalogue, "ab 123").equals(Set.of("/v/exact")));
         check(MagnetLookup.matchingPaths(catalogue, "AB-999").isEmpty());
+        var nested = Jsoup.parse("<div class='movie-list'><div class='item'>"
+                + "<a href='/v/legacy'><img src='cover.jpg'></a>"
+                + "<span class='video-title'><strong>AB-123</strong></span></div></div>");
+        check(MagnetLookup.matchingPaths(nested, "AB-123").equals(Set.of("/v/legacy")));
         StringBuilder many = new StringBuilder();
         for (int i = 0; i < 301; i++) many.append("<a href='magnet:?xt=urn:btih:")
                 .append(String.format("%040x", i)).append("&amp;dn=")

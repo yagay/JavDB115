@@ -36,27 +36,29 @@ final class MagnetLookup {
     }
 
     static Set<String> matchingPaths(Document search, String code) {
-        Set<String> matching = new LinkedHashSet<>();
+        Set<String> exact = new LinkedHashSet<>();
+        Set<String> normalized = new LinkedHashSet<>();
         String wanted = canonicalCode(code);
-        if (wanted.isEmpty()) return matching;
-        for (Element link : search.select("a[href]")) {
+        if (wanted.isEmpty()) return exact;
+        // Restore the card-first traversal that worked on the installed client in 0.2.8.
+        for (Element card : search.select(".movie-list .item, .video-list .item, a.movie-box")) {
+            Element label = card.selectFirst(".video-title strong, .uid");
+            Element link = card.is("a[href]") ? card : card.selectFirst("a[href]");
+            if (label == null || link == null) continue;
             String path = link.attr("href").trim();
             if (!PATH.matcher(path).matches()) continue;
-            Element card = link.closest(".movie-box, .movie-list .item, .video-list .item");
-            if (card == null) continue;
-            for (Element label : card.select(".video-title strong, .uid, [data-code], [data-uid]")) {
-                String candidate = label.hasAttr("data-code") ? label.attr("data-code")
-                        : label.hasAttr("data-uid") ? label.attr("data-uid") : label.text();
-                if (wanted.equals(canonicalCode(candidate))) matching.add(path);
-            }
+            String candidate = label.text().trim();
+            if (code.equalsIgnoreCase(candidate)) exact.add(path);
+            if (wanted.equals(canonicalCode(candidate))) normalized.add(path);
         }
-        return matching;
+        return exact.isEmpty() ? normalized : exact;
     }
 
     static Evidence lookup(String code) throws IOException {
         Document search = fetch("/search?q=" + URLEncoder.encode(code, StandardCharsets.UTF_8.name()) + "&f=all");
         Set<String> matching = matchingPaths(search, code);
-        BridgeDiagnostics.log("catalogue_search matches=" + matching.size());
+        BridgeDiagnostics.log("catalogue_search matches=" + matching.size()
+                + " cards=" + search.select(".movie-list .item, .video-list .item, a.movie-box").size());
         if (matching.size() != 1)
             throw new IncompleteLookup(matching.isEmpty() ? "no_exact_result" : "ambiguous_result");
         Evidence evidence = extract(fetch(matching.iterator().next()));

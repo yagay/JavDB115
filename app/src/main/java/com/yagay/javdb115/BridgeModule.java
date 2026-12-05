@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 public final class BridgeModule implements IXposedHookLoadPackage {
     private static final String TARGET = "xxx.pornhub.fuck";
     private static final String FLUTTER_VIEW = "io.flutter.embedding.android.FlutterView";
-    private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:FC2[- ]?PPV[- ]?[0-9]{5,9}|[A-Z]{2,10}[- ][0-9]{2,8})(?![A-Z0-9])");
+    private static final Pattern CODE = Pattern.compile("(?<![A-Z0-9])(?:FC2[- ]?PPV[- ]?[0-9]{5,9}|[A-Z]{2,10}-[0-9]{2,8})(?![A-Z0-9])");
     private static Screen active;
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam load) {
@@ -80,6 +80,13 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Application application = (Application) param.thisObject;
                 BridgeDiagnostics.attach(application);
+                Handler ui = new Handler(Looper.getMainLooper());
+                LtxCache.initialize(application, () -> ui.post(() -> {
+                    if (active != null) {
+                        active.layer.invalidate();
+                        active.schedule(0);
+                    }
+                }));
                 String startup = "module_loaded sdk=" + android.os.Build.VERSION.SDK_INT;
                 XposedBridge.log("JavDB115: " + startup);
                 BridgeDiagnostics.log(startup);
@@ -119,6 +126,17 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     private static final ScheduledExecutorService STORE = Executors.newSingleThreadScheduledExecutor();
     private static long nextLookupAt;
     private static final Set<String> inFlight = new HashSet<>();
+
+    // Persistent LTX positives never expire. Hashes used by the live 115 match do.
+    private static MagnetLookup.Evidence currentEvidence(String code, long now) {
+        Cached entry = cache.get(code);
+        if (entry != null && entry.evidence != null && entry.expires > now) return entry.evidence;
+        return LtxCache.freshEvidence(code);
+    }
+
+    private static boolean knownLtx(String code, MagnetLookup.Evidence evidence) {
+        return LtxCache.contains(code) || (evidence != null && evidence.ltx());
+    }
 
     private static final class Screen {
         // Screen is created from the activity lifecycle, after the main Looper exists.
@@ -284,18 +302,21 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         private void reportCoverage(long now) {
-            int confirmed = 0, negative = 0, retry = 0, pending = 0;
+            int confirmed = 0, negative = 0, retry = 0, pending = 0, saved = 0;
             Set<String> codes = new HashSet<>();
             for (Card item : cards) {
                 if (!codes.add(item.code)) continue;
                 Cached entry = cache.get(item.code);
-                if (entry != null && entry.evidence != null && entry.expires > now) {
-                    if (entry.evidence.ltx()) confirmed++; else negative++;
-                } else if (entry != null && entry.evidence == null && entry.expires > now) retry++;
+                MagnetLookup.Evidence evidence = currentEvidence(item.code, now);
+                if (LtxCache.contains(item.code)) saved++;
+                if (knownLtx(item.code, evidence)) confirmed++;
+                else if (evidence != null) negative++;
+                else if (entry != null && entry.evidence == null && entry.expires > now) retry++;
                 else pending++;
             }
             String coverage = "visible=" + codes.size() + " positive=" + confirmed + " negative=" + negative
-                    + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size();
+                    + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size()
+                    + " saved=" + saved;
             if (!coverage.equals(lastCoverage)) {
                 lastCoverage = coverage;
                 BridgeDiagnostics.log("catalogue_coverage " + coverage);
@@ -354,10 +375,11 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         }
 
         private void lookupNext(long now) {
-            if (inFlight.size() >= 2 || now < nextLookupAt) return;
+            if (!LtxCache.isReady() || inFlight.size() >= 2 || now < nextLookupAt) return;
             for (Card card : cards) {
                 Cached existing = cache.get(card.code);
-                if (inFlight.contains(card.code) || (existing != null && now < existing.expires)) continue;
+                if (inFlight.contains(card.code) || (existing != null && now < existing.expires)
+                        || LtxCache.freshEvidence(card.code) != null) continue;
                 inFlight.add(card.code);
                 nextLookupAt = now + 1000;
                 int previousFailures = existing == null ? 0 : existing.failures;
@@ -369,6 +391,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                     try {
                         result = MagnetLookup.lookup(card.code);
                         status = "ready";
+                        if (result.ltx()) LtxCache.remember(card.code, result);
                         BridgeDiagnostics.log("catalogue_lookup_finished hashes=" + result.hashes().size()
                                 + " ltx=" + result.ltx() + " ms=" + (SystemClock.elapsedRealtime() - started));
                     } catch (MagnetLookup.IncompleteLookup error) {
@@ -412,9 +435,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         private void match(long now) {
             Set<String> hashes = new LinkedHashSet<>();
             for (Card card : cards) {
-                Cached cached = cache.get(card.code);
-                if (cached != null && cached.evidence != null && now < cached.expires)
-                    hashes.addAll(cached.evidence.hashes());
+                MagnetLookup.Evidence evidence = currentEvidence(card.code, now);
+                if (evidence != null) hashes.addAll(evidence.hashes());
             }
             if (hashes.isEmpty()) {
                 owned = Set.of();
@@ -466,10 +488,8 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                     retryMatchAt = ready ? 0 : SystemClock.elapsedRealtime() + 5000;
                     Set<String> current = new HashSet<>();
                     for (Card item : cards) {
-                        Cached entry = cache.get(item.code);
-                        if (entry != null && entry.evidence != null &&
-                                entry.expires > SystemClock.elapsedRealtime())
-                            current.addAll(entry.evidence.hashes());
+                        MagnetLookup.Evidence evidence = currentEvidence(item.code, SystemClock.elapsedRealtime());
+                        if (evidence != null) current.addAll(evidence.hashes());
                     }
                     result.retainAll(current);
                     owned = result;
@@ -510,15 +530,16 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             int ltx = 0;
             int owned = 0;
             for (Card card : screen.cards) {
-                Cached entry = cache.get(card.code);
-                if (entry == null || entry.evidence == null || entry.expires <= now) continue;
+                MagnetLookup.Evidence evidence = currentEvidence(card.code, now);
+                boolean ltxKnown = knownLtx(card.code, evidence);
+                if (!ltxKnown && evidence == null) continue;
                 float right = card.bounds.right - origin[0] - 5 * dp;
                 float top = card.bounds.top - origin[1] + 5 * dp;
-                if (entry.evidence.hashes().stream().anyMatch(screen.owned::contains)) {
+                if (evidence != null && evidence.hashes().stream().anyMatch(screen.owned::contains)) {
                     right = badge(canvas, "115", right, top, dp, 0xff2267b0);
                     owned++;
                 }
-                if (entry.evidence.ltx()) {
+                if (ltxKnown) {
                     badge(canvas, "LTX", right, top, dp, 0xff9d571a);
                     ltx++;
                 }
