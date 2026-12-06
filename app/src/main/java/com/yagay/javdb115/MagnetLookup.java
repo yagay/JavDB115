@@ -64,49 +64,6 @@ final class MagnetLookup {
         return exact.isEmpty() ? normalized : exact;
     }
 
-    static Evidence lookup(String code) throws IOException {
-        Document search = fetch("/search?q=" + URLEncoder.encode(code, StandardCharsets.UTF_8.name()) + "&f=all");
-        Set<String> matching = matchingPaths(search, code);
-        BridgeDiagnostics.log("catalogue_search matches=" + matching.size()
-                + " cards=" + search.select(".movie-list .item, .video-list .item, a.movie-box").size());
-        if (matching.size() != 1)
-            throw new IncompleteLookup(matching.isEmpty() ? "no_exact_result" : "ambiguous_result");
-        Evidence evidence = extract(fetch(matching.iterator().next()));
-        if (evidence.hashes().isEmpty() && !evidence.ltx())
-            throw new IncompleteLookup("no_verified_metadata");
-        return evidence;
-    }
-
-    private static Document fetch(String path) throws IOException {
-        String paused = pauseReason;
-        if (paused != null) throw new IncompleteLookup(paused);
-        long started = android.os.SystemClock.elapsedRealtime();
-        String stage = path.startsWith("/search?") ? "search" : "detail";
-        org.jsoup.Connection.Response response = Jsoup.connect(SITE + path)
-                .followRedirects(false).timeout(7000).maxBodySize(1024 * 1024)
-                .ignoreHttpErrors(true).ignoreContentType(true).execute();
-        int status = response.statusCode();
-        String mime = response.contentType();
-        String category = mime == null ? "unknown"
-                : mime.toLowerCase(Locale.ROOT).contains("html") ? "html"
-                : mime.toLowerCase(Locale.ROOT).contains("json") ? "json" : "other";
-        RuntimeProbe.http(stage, status, category, response.bodyAsBytes().length,
-                android.os.SystemClock.elapsedRealtime() - started, response.hasHeader("Location"));
-        if (status >= 300 && status < 400) {
-            RuntimeProbe.redirect(stage, response.header("Location"));
-            pause("server_redirect");
-        } else if (status == 401 || status == 403 || status == 429) {
-            pause("server_http_" + status);
-        }
-        if (status < 200 || status >= 300)
-            throw new org.jsoup.HttpStatusException("Unexpected HTTP status", status, SITE);
-        if (!"html".equals(category) && !"unknown".equals(category))
-            throw new IncompleteLookup("unexpected_content_type");
-        Document doc = response.parse();
-        RuntimeProbe.document(stage, doc);
-        return doc;
-    }
-
     static Evidence extract(Document detail) {
         boolean ltx = false;
         Set<String> hashes = new LinkedHashSet<>();
@@ -170,6 +127,30 @@ final class MagnetLookup {
 
     private static boolean markedLabel(String text) {
         return !text.regionMatches(true, 0, "magnet:", 0, 7) && marked(text);
+    }
+
+    /** Parse only an exact magnet URI already exposed by the host detail page.
+     * Reject ambiguous hashes and avoid treating tracker text as a filename. */
+    static Evidence fromDetailUri(String uri) {
+        if (uri == null || uri.length() > 16384 || !uri.regionMatches(true,0,"magnet:?",0,8)
+                || uri.indexOf('\n') >= 0 || uri.indexOf('\r') >= 0) return null;
+        String hash = "";
+        boolean ltx = false;
+        for (String part : uri.substring(8).split("&")) {
+            int equals = part.indexOf('=');
+            if (equals < 0) continue;
+            String value;
+            try { value = URLDecoder.decode(part.substring(equals+1), "UTF-8"); }
+            catch (IOException | IllegalArgumentException error) { return null; }
+            String key = part.substring(0,equals);
+            if (key.equalsIgnoreCase("dn")) ltx |= marked(value);
+            if (key.equalsIgnoreCase("xt") && value.regionMatches(true,0,"urn:btih:",0,9)) {
+                String next = normalizeHash(value.substring(9));
+                if (next.isEmpty() || (!hash.isEmpty() && !hash.equals(next))) return null;
+                hash = next;
+            }
+        }
+        return hash.isEmpty() ? null : new Evidence(ltx,Set.of(hash));
     }
 
     static String normalizeHash(String value) {

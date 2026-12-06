@@ -60,7 +60,7 @@ final class ModelBoundaryProbe {
     }
 
     private static void observe(String source, Object root, boolean methodCall) {
-        if (!enabled) return;
+        if (!enabled || !"detail".equals(phase)) return;
         calls.incrementAndGet();
         try {
             if (methodCall && root != null && root.getClass().getName().equals("io.flutter.plugin.common.MethodCall"))

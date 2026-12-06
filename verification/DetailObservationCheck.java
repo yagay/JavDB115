@@ -21,6 +21,10 @@ final class DetailObservationCheck {
         expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX.mkv\n1.5 GB", "AB-123-LTX.mkv 1.5 GB"), false).code() == null);
         expect(DetailObservation.inspect(List.of("AB-123", "AB-124-LTX.mkv\n1.5 GB", "AB-123-other.mp4\n2 GB"), false).code() == null);
         expect(DetailObservation.inspect(List.of("AB-123", "AB-123-LTX 1.5 GB", "AB-123-other 2 GB"), false).code() == null);
+        var ordinary = List.of("AB-123","AB-123-other.mp4 1 GB","AB-123-more.mp4 2 GB");
+        expect("AB123".equals(DetailObservation.inspect(ordinary,false).identity()));
+        expect(DetailObservation.inspect(ordinary,false).code() == null);
+        expect(DetailObservation.inspect(ordinary,true).identity() == null);
         System.out.println("DetailObservation checks passed");
     }
     private static void expect(boolean ok) { if (!ok) throw new AssertionError("Unexpected detail observation"); }

@@ -16,7 +16,7 @@ final class DetailObservation {
     private static final Pattern SIZE = Pattern.compile("(?<![A-Z0-9])\\d+(?:[.,]\\d+)?\\s*(?:[KMGT]I?B)(?![A-Z])");
     private static final Pattern FILE = Pattern.compile("\\.(?:MP4|MKV|AVI|MOV|WMV|TS|TORRENT)(?![A-Z0-9])");
     private static final Pattern NAME = Pattern.compile("^(?:文件名|檔名|档名|FILE\\s*NAME|磁力名称|磁力名稱)\\s*[:：]");
-    record Result(String code, int headers, int sections, int rows, int ltxRows, int matchedRows, int matchedLtx, String state) {}
+    record Result(String code, int headers, int sections, int rows, int ltxRows, int matchedRows, int matchedLtx, String state, String identity) {}
 
     private DetailObservation() {}
 
@@ -28,7 +28,9 @@ final class DetailObservation {
     static String key(String code) { return normalize(code).replaceAll("[\\s_-]+", ""); }
 
     static Result inspect(List<String> labels, boolean listVisible) {
+        if (listVisible) return new Result(null,0,0,0,0,0,0,"list",null);
         Set<String> ids = new LinkedHashSet<>();
+        Set<String> rowOwners = new LinkedHashSet<>();
         Set<String> ltxIds = new LinkedHashSet<>();
         java.util.Map<String, Set<String>> sizedRows = new java.util.HashMap<>();
         java.util.Map<String, Set<String>> sizedLtxRows = new java.util.HashMap<>();
@@ -56,6 +58,7 @@ final class DetailObservation {
             while (match.find()) rowIds.add(key(match.group()));
             if (rowIds.size() == 1) {
                 String rowId = rowIds.iterator().next();
+                rowOwners.add(rowId);
                 if (ltx) ltxIds.add(rowId);
                 // A size plus a filename/explicit filename field is stronger evidence than
                 // a mere title. Deduplicate normalized rows before using the fallback.
@@ -79,6 +82,9 @@ final class DetailObservation {
             state = "confirmed_structure";
         } else if (sections == 0) state = "structure_unconfirmed";
         else state = "no_confirmed_row";
-        return new Result(code, ids.size(), sections, rows, ltxRows, matchedRows, matchedLtx, state);
+        // Detail identity is independent of LTX; ordinary magnet rows also qualify.
+        String identity = ids.size() == 1 && ((sections > 0 && rowOwners.contains(headerId)) ||
+                matchedRows >= 2) ? headerId : null;
+        return new Result(code, ids.size(), sections, rows, ltxRows, matchedRows, matchedLtx, state, identity);
     }
 }

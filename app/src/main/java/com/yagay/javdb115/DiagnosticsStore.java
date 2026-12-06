@@ -23,11 +23,11 @@ final class DiagnosticsStore {
     }
 
     static boolean webLookupEnabled(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("web_lookup", false);
+        return false;
     }
 
     static synchronized void setWebLookupEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("web_lookup", enabled).apply();
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("web_lookup", false).apply();
     }
 
     static boolean deepEnabled(Context context) {

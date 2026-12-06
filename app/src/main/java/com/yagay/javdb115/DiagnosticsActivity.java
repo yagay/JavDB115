@@ -62,14 +62,10 @@ public final class DiagnosticsActivity extends Activity {
             status.setText("请一键重启 JavDB 以应用诊断设置");
         });
         layout.addView(deep);
-        Switch web = new Switch(this);
-        web.setText("自动公开网页补查（默认关闭，重启生效）");
-        web.setChecked(DiagnosticsStore.webLookupEnabled(this));
-        web.setOnCheckedChangeListener((button, enabled) -> {
-            DiagnosticsStore.setWebLookupEnabled(this, enabled);
-            status.setText("请一键重启 JavDB 以应用查询设置");
-        });
-        layout.addView(web);
+        DiagnosticsStore.setWebLookupEnabled(this,false);
+        TextView policy = new TextView(this);
+        policy.setText("资源检测：仅详情页（固定）\nLTX / 115 标记：永久本地保存\n列表不会发起磁力补查或 Y115 匹配。");
+        layout.addView(policy);
         restart = button(layout, "一键重启 JavDB", this::restartJavDb);
         button(layout, "刷新", this::refresh);
         button(layout, "读 LSPosed 日志", this::readLsposedLogs);

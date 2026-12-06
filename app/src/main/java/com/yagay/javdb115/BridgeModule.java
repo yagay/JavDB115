@@ -3,6 +3,9 @@ package com.yagay.javdb115;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.content.ClipboardManager;
+import android.content.ClipData;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -69,6 +72,23 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
         });
         XposedBridge.log("JavDB115: hook_touch_registered");
+        // Observe only the official app's explicit magnet copy/open action, not clipboard reads.
+        XposedHelpers.findAndHookMethod(ClipboardManager.class, "setPrimaryClip", ClipData.class, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (param.hasThrowable() || active == null || !(param.args[0] instanceof ClipData clip) ||
+                        clip.getItemCount() != 1) return;
+                CharSequence text = clip.getItemAt(0).getText();
+                if (text != null) active.captureAction(text.toString());
+            }
+        });
+        XposedHelpers.findAndHookMethod(Activity.class, "startActivityForResult", Intent.class, int.class, Bundle.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (active == null || param.thisObject != active.activity || !(param.args[0] instanceof Intent intent)
+                        || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+                active.captureAction(intent.getDataString());
+            }
+        });
+        XposedBridge.log("JavDB115: detail_action_hooks_registered");
         XposedBridge.hookAllMethods(bridge, "updateSemantics", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Screen screen = active;
@@ -124,25 +144,9 @@ public final class BridgeModule implements IXposedHookLoadPackage {
     }
 
     private record Card(String code, Rect bounds) {}
-    private record Cached(MagnetLookup.Evidence evidence, long expires, int failures, String status) {}
-    private static final Map<String, Cached> cache = new LinkedHashMap<>(64, .75f, true);
-    private static final ScheduledExecutorService LOOKUP = Executors.newSingleThreadScheduledExecutor();
     private static final ScheduledExecutorService STORE = Executors.newSingleThreadScheduledExecutor();
     private static final ScheduledExecutorService LOCAL_MARKS = Executors.newSingleThreadScheduledExecutor();
     private static final Set<String> savingMarks = new HashSet<>();
-    private static long nextLookupAt;
-    private static final Set<String> inFlight = new HashSet<>();
-
-    // Persistent LTX positives never expire. Hashes used by the live 115 match do.
-    private static MagnetLookup.Evidence currentEvidence(String code, long now) {
-        Cached entry = cache.get(code);
-        if (entry != null && entry.evidence != null && entry.expires > now) return entry.evidence;
-        return LtxCache.freshEvidence(code);
-    }
-
-    private static boolean knownLtx(String code, MagnetLookup.Evidence evidence) {
-        return LtxCache.contains(code) || (evidence != null && evidence.ltx());
-    }
 
     private static final class Screen {
         // Screen is created from the activity lifecycle, after the main Looper exists.
@@ -152,13 +156,12 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         final BadgeLayer layer;
         final Runnable refresh = this::refreshSafely;
         long refreshDue = Long.MAX_VALUE;
-        long retryMatchAt;
         View flutter;
         AccessibilityNodeProvider provider;
         List<Card> cards = List.of();
-        Set<String> owned = Set.of();
+        volatile String detailCode;
         Set<String> requested = Set.of();
-        long matchTime;
+        String requestedCode;
         boolean matching;
         boolean touching;
         boolean closed;
@@ -185,13 +188,15 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             BridgeDiagnostics.log("screen_resumed");
             ((ViewGroup) activity.getWindow().getDecorView()).addView(layer,
                     new FrameLayout.LayoutParams(-1, -1));
-            BridgeDiagnostics.log("y115_transport mode=companion_poll");
+            BridgeDiagnostics.log("y115_transport mode=detail_only");
+            BridgeDiagnostics.log("resource_policy list_network=false permanent=true");
             schedule(150);
         }
 
         void close() {
             BridgeDiagnostics.log("screen_paused");
             closed = true;
+            detailCode = null;
             main.removeCallbacks(refresh);
             if (layer.getParent() instanceof ViewGroup group) group.removeView(layer);
         }
@@ -245,7 +250,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
         private void refresh() {
             if (closed) return;
             if (flutter == null || !flutter.isAttachedToWindow()) {
-                detailCandidate = null;
+                clearDetail();
                 flutter = findView(activity.getWindow().getDecorView(), flutterClass);
                 provider = null;
             }
@@ -266,7 +271,7 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 return;
             }
             if (provider != nextProvider) {
-                detailCandidate = null;
+                clearDetail();
                 provider = nextProvider;
                 Object channel = XposedHelpers.getObjectField(provider, "accessibilityChannel");
                 XposedHelpers.callMethod(channel, "onAndroidAccessibilityEnabled");
@@ -309,15 +314,20 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             }
 
             observeDetail(visibleLabels, now);
-            lookupNext(now);
             reportCoverage(now);
-            match(now);
             schedule(cards.isEmpty() ? 180 : 350);
+        }
+
+        private void clearDetail() {
+            detailCandidate = null;
+            detailCode = null;
+            requestedCode = null;
+            requested = Set.of();
         }
 
         private void observeDetail(Set<String> labels, long now) {
             DetailObservation.Result result = DetailObservation.inspect(new ArrayList<>(labels), !cards.isEmpty());
-            ModelBoundaryProbe.phase(!cards.isEmpty() ? "list" : result.headers() == 1 ? "detail" : "unknown", now);
+            ModelBoundaryProbe.phase(!cards.isEmpty() ? "list" : result.identity() != null ? "detail" : "unknown", now);
             String summary = "state=" + result.state() + " labels=" + labels.size()
                     + " headers=" + result.headers() + " sections=" + result.sections()
                     + " rows=" + result.rows() + " ltx_rows=" + result.ltxRows()
@@ -326,48 +336,70 @@ public final class BridgeModule implements IXposedHookLoadPackage {
                 lastDetailDiagnostic = summary;
                 BridgeDiagnostics.log("detail_observation " + summary);
             }
-            String code = result.code();
-            if (code == null || !LtxCache.isReady()) {
-                detailCandidate = null;
-                return;
-            }
-            // Require two independent visible snapshots, not a transient navigation frame.
+            String code = result.identity();
+            if (code == null || !LtxCache.isReady()) { clearDetail(); return; }
             if (!code.equals(detailCandidate)) {
+                clearDetail();
                 detailCandidate = code;
                 detailCandidateAt = now;
                 return;
             }
-            if (now - detailCandidateAt < 120 || LtxCache.contains(code) || !savingMarks.add(code)) return;
+            if (now - detailCandidateAt < 120) return;
+            detailCode = code;
+            if (result.code() != null && !LtxCache.contains(code) && savingMarks.add(code)) {
+                LOCAL_MARKS.execute(() -> {
+                    boolean saved = LtxCache.rememberMark(code);
+                    BridgeDiagnostics.log("detail_mark_saved success=" + saved);
+                    main.post(() -> {
+                        savingMarks.remove(code);
+                        if (active != null) { active.layer.invalidate(); active.schedule(0); }
+                    });
+                });
+            }
+            // Only consume already visible, standalone magnet URIs on this verified detail.
+            for (String label : labels) {
+                MagnetLookup.Evidence evidence = MagnetLookup.fromDetailUri(label.trim());
+                if (evidence != null) persistDetailEvidence(code,evidence);
+            }
+            matchDetail(code);
+        }
+
+        void captureAction(String uri) {
+            if (uri == null || !uri.regionMatches(true,0,"magnet:?",0,8)) return;
+            if (Looper.myLooper() != main.getLooper()) return;
+            String code = detailCode;
+            if (closed || screenChanging || code == null || !cards.isEmpty()) return;
+            MagnetLookup.Evidence evidence = MagnetLookup.fromDetailUri(uri.trim());
+            if (evidence == null) return;
+            BridgeDiagnostics.log("detail_action_hash source=host hashes=" + evidence.hashes().size());
+            persistDetailEvidence(code,evidence);
+        }
+
+        private void persistDetailEvidence(String code, MagnetLookup.Evidence evidence) {
+            MagnetLookup.Evidence known = LtxCache.knownEvidence(code);
+            if (known != null && known.hashes().containsAll(evidence.hashes()) && (!evidence.ltx() || known.ltx())) return;
+            String key = code + ":" + String.join(",",evidence.hashes()) + ":" + evidence.ltx();
+            if (!savingMarks.add(key)) return;
             LOCAL_MARKS.execute(() -> {
-                boolean saved = LtxCache.rememberMark(code);
-                BridgeDiagnostics.log("detail_mark_saved success=" + saved);
+                boolean saved = LtxCache.remember(code,evidence);
+                BridgeDiagnostics.log("detail_hash_saved success=" + saved);
                 main.post(() -> {
-                    savingMarks.remove(code);
-                    if (active != null) {
-                        active.layer.invalidate();
-                        active.schedule(0);
-                    }
+                    savingMarks.remove(key);
+                    if (active != null) { active.layer.invalidate(); active.schedule(0); }
                 });
             });
         }
 
         private void reportCoverage(long now) {
-            int confirmed = 0, negative = 0, retry = 0, pending = 0, saved = 0;
+            int ltx = 0, owned = 0;
             Set<String> codes = new HashSet<>();
             for (Card item : cards) {
                 if (!codes.add(item.code)) continue;
-                Cached entry = cache.get(item.code);
-                MagnetLookup.Evidence evidence = currentEvidence(item.code, now);
-                if (LtxCache.contains(item.code)) saved++;
-                if (knownLtx(item.code, evidence)) confirmed++;
-                else if (evidence != null) negative++;
-                else if (entry != null && entry.evidence == null && entry.expires > now) retry++;
-                else pending++;
+                if (LtxCache.contains(item.code)) ltx++;
+                if (LtxCache.owns(item.code)) owned++;
             }
-            String coverage = "visible=" + codes.size() + " positive=" + confirmed + " negative=" + negative
-                    + " retry=" + retry + " pending=" + pending + " inflight=" + inFlight.size()
-                    + " saved=" + saved + " paused=" + (MagnetLookup.pauseReason() != null)
-                    + " web=" + RuntimeProbe.webLookupEnabled();
+            String coverage = "visible=" + codes.size() + " positive=" + ltx
+                    + " owned=" + owned + " web=false";
             if (!coverage.equals(lastCoverage)) {
                 lastCoverage = coverage;
                 BridgeDiagnostics.log("catalogue_coverage " + coverage);
@@ -435,127 +467,42 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             if (value != null && value.length() > 0 && value.length() <= 2048) labels.add(value.toString());
         }
 
-        private void lookupNext(long now) {
-            if (!RuntimeProbe.webLookupEnabled() || !LtxCache.isReady() || MagnetLookup.pauseReason() != null || !inFlight.isEmpty() || now < nextLookupAt) return;
-            for (Card card : cards) {
-                Cached existing = cache.get(card.code);
-                if (inFlight.contains(card.code) || (existing != null && now < existing.expires)
-                        || LtxCache.freshEvidence(card.code) != null) continue;
-                inFlight.add(card.code);
-                nextLookupAt = now + 1000;
-                int previousFailures = existing == null ? 0 : existing.failures;
-                LOOKUP.execute(() -> {
-                    long started = SystemClock.elapsedRealtime();
-                    MagnetLookup.Evidence result = null;
-                    String status = "unknown";
-                    BridgeDiagnostics.log("catalogue_lookup_started");
-                    try {
-                        result = MagnetLookup.lookup(card.code);
-                        status = "ready";
-                        if (result.ltx()) LtxCache.remember(card.code, result);
-                        BridgeDiagnostics.log("catalogue_lookup_finished hashes=" + result.hashes().size()
-                                + " ltx=" + result.ltx() + " ms=" + (SystemClock.elapsedRealtime() - started));
-                    } catch (MagnetLookup.IncompleteLookup error) {
-                        status = error.reason;
-                        BridgeDiagnostics.log("catalogue_lookup_incomplete reason=" + status
-                                + " ms=" + (SystemClock.elapsedRealtime() - started));
-                    } catch (org.jsoup.HttpStatusException error) {
-                        status = "http_" + error.getStatusCode();
-                        BridgeDiagnostics.log("catalogue_http_error status=" + error.getStatusCode()
-                                + " ms=" + (SystemClock.elapsedRealtime() - started));
-                    } catch (Exception error) {
-                        status = "error";
-                        BridgeDiagnostics.log("catalogue_lookup_error type=" + error.getClass().getSimpleName()
-                                + " ms=" + (SystemClock.elapsedRealtime() - started));
-                    }
-                    MagnetLookup.Evidence evidence = result;
-                    String outcome = status;
-                    main.post(() -> {
-                        int failures = evidence == null ? Math.min(8, previousFailures + 1) : 0;
-                        long ttl = evidence == null ? Math.min(300000L, 20000L << Math.min(4, failures - 1))
-                                : evidence.ltx() ? 3600000 : 300000;
-                        if (outcome.equals("http_429")) ttl = Math.max(ttl, 120000);
-                        cache.put(card.code, new Cached(evidence, SystemClock.elapsedRealtime() + ttl, failures, outcome));
-                        if (cache.size() > 512) cache.remove(cache.keySet().iterator().next());
-                        inFlight.remove(card.code);
-                        if (active != null) {
-                            int visible = 0;
-                            for (Card item : active.cards) if (item.code.equals(card.code)) visible++;
-                            BridgeDiagnostics.log("catalogue_result_applied visible=" + visible
-                                    + " status=" + outcome + " ltx=" + (evidence != null && evidence.ltx()));
-                            if (!active.touching && !active.screenChanging) active.layer.invalidate();
-                            active.reportCoverage(SystemClock.elapsedRealtime());
-                            active.schedule(0);
-                        }
-                    });
-                });
-                return;
-            }
-        }
-
-        private void match(long now) {
-            Set<String> hashes = new LinkedHashSet<>();
-            for (Card card : cards) {
-                MagnetLookup.Evidence evidence = currentEvidence(card.code, now);
-                if (evidence != null) hashes.addAll(evidence.hashes());
-            }
-            if (hashes.isEmpty()) {
-                owned = Set.of();
-                requested = Set.of();
-                return;
-            }
-            if (matching || now < retryMatchAt ||
-                    (hashes.equals(requested) && now - matchTime < 15000)) return;
-            if (now - matchTime >= 15000) owned = Set.of();
-            Set<String> stillVisible = new HashSet<>(owned);
-            stillVisible.retainAll(hashes);
-            owned = stillVisible;
-            matching = true;
+        private void matchDetail(String code) {
+            if (matching || LtxCache.owns(code)) return;
+            MagnetLookup.Evidence evidence = LtxCache.knownEvidence(code);
+            if (evidence == null || evidence.hashes().isEmpty()) return;
+            Set<String> hashes = evidence.hashes();
+            if (code.equals(requestedCode) && requested.containsAll(hashes)) return;
+            requestedCode = code;
             requested = Set.copyOf(hashes);
+            matching = true;
             STORE.execute(() -> {
-                long started = SystemClock.elapsedRealtime();
-                Set<String> result = new HashSet<>();
-                List<String> all = new ArrayList<>(hashes);
                 String status = "ready";
-                BridgeDiagnostics.log("y115_match_started hashes=" + all.size());
+                Set<String> matches = new HashSet<>();
                 try {
-                    for (int from = 0; from < all.size(); from += 256) {
-                        ArrayList<String> batch = new ArrayList<>(all.subList(from, Math.min(from + 256, all.size())));
-                        Bundle input = new Bundle();
-                        input.putStringArrayList("hashes", batch);
-                        Bundle reply = activity.getContentResolver().call(DiagnosticsProvider.URI, "match", null, input);
-                        if (reply == null) { status = "bridge_unavailable"; break; }
-                        status = reply.getString("status", "protocol_error");
-                        if (!"ready".equals(status)) break;
-                        ArrayList<String> matches = reply.getStringArrayList("matches");
-                        if (matches == null || !batch.containsAll(matches)) {
-                            status = "protocol_error";
-                            break;
+                    if (!code.equals(detailCode)) status = "detail_left";
+                    else {
+                        List<String> all = new ArrayList<>(hashes);
+                        for (int from = 0; from < all.size(); from += 256) {
+                            if (!code.equals(detailCode)) { status = "detail_left"; break; }
+                            ArrayList<String> batch = new ArrayList<>(all.subList(from, Math.min(from+256,all.size())));
+                            Bundle input = new Bundle();
+                            input.putStringArrayList("hashes",batch);
+                            Bundle reply = activity.getContentResolver().call(DiagnosticsProvider.URI,"match",null,input);
+                            if (reply == null) { status = "bridge_unavailable"; break; }
+                            status = reply.getString("status","protocol_error");
+                            if (!"ready".equals(status)) break;
+                            ArrayList<String> result = reply.getStringArrayList("matches");
+                            if (result == null || !batch.containsAll(result)) { status = "protocol_error"; break; }
+                            matches.addAll(result);
                         }
-                        result.addAll(matches);
                     }
-                } catch (RuntimeException error) {
-                    status = "bridge_error";
-                    BridgeDiagnostics.log("y115_match_error type=" + error.getClass().getSimpleName());
-                }
-                boolean ready = "ready".equals(status);
-                if (!ready) result.clear();
-                BridgeDiagnostics.log("y115_match_finished status=" + status + " matched=" + result.size()
-                        + " ms=" + (SystemClock.elapsedRealtime() - started));
+                } catch (RuntimeException error) { status = "bridge_error"; }
+                boolean saved = "ready".equals(status) && !matches.isEmpty() && LtxCache.rememberOwned(code);
+                BridgeDiagnostics.log("y115_detail_match status=" + status + " matched=" + matches.size() + " saved=" + saved);
                 main.post(() -> {
                     matching = false;
-                    if (closed) return;
-                    matchTime = ready ? SystemClock.elapsedRealtime() : 0;
-                    retryMatchAt = ready ? 0 : SystemClock.elapsedRealtime() + 5000;
-                    Set<String> current = new HashSet<>();
-                    for (Card item : cards) {
-                        MagnetLookup.Evidence evidence = currentEvidence(item.code, SystemClock.elapsedRealtime());
-                        if (evidence != null) current.addAll(evidence.hashes());
-                    }
-                    result.retainAll(current);
-                    owned = result;
-                    layer.invalidate();
-                    schedule(0);
+                    if (!closed) { layer.invalidate(); schedule(0); }
                 });
             });
         }
@@ -591,12 +538,12 @@ public final class BridgeModule implements IXposedHookLoadPackage {
             int ltx = 0;
             int owned = 0;
             for (Card card : screen.cards) {
-                MagnetLookup.Evidence evidence = currentEvidence(card.code, now);
-                boolean ltxKnown = knownLtx(card.code, evidence);
-                if (!ltxKnown && evidence == null) continue;
+                boolean ltxKnown = LtxCache.contains(card.code);
+                boolean ownedKnown = LtxCache.owns(card.code);
+                if (!ltxKnown && !ownedKnown) continue;
                 float right = card.bounds.right - origin[0] - 5 * dp;
                 float top = card.bounds.top - origin[1] + 5 * dp;
-                if (evidence != null && evidence.hashes().stream().anyMatch(screen.owned::contains)) {
+                if (ownedKnown) {
                     right = badge(canvas, "115", right, top, dp, 0xff2267b0);
                     owned++;
                 }
